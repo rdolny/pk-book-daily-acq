@@ -1,0 +1,228 @@
+#!/usr/bin/perl
+
+# Uruchomienie: prove t/    Testy nie łączą się z siecią.
+
+use v5.36;
+use Test::More;
+use File::Temp qw( tempdir );
+use File::Path qw( make_path );
+use FindBin;
+
+require "$FindBin::Bin/../pk-book-daily-acq.pl";
+our ( %opcje, $WYNIKI );
+
+# Składa surowy rekord. Pola: [ tag, treść ]; "$" w treści to separator podpola.
+sub surowy (@pola) {
+    my ( $kat, $dane ) = ( '', '' );
+    for my $p (@pola) {
+        my ( $tag, $v ) = @$p;
+        $v =~ s/\$/\x1F/g if $tag !~ /^00\d$/;
+        $v .= "\x1E";
+        $kat .= sprintf '%s%04d%05d', $tag, length $v, length $dane;
+        $dane .= $v;
+    }
+    my $baza = 24 + length($kat) + 1;
+    my $dl   = $baza + length($dane) + 1;
+    return sprintf( '%05dnam a22%05d i 4500', $dl, $baza ) . "$kat\x1E$dane\x1D";
+}
+
+
+sub ksiazka ( $id, @f852 ) {
+    return surowy(
+        [ '001', $id ],
+        [ '005', '20261216101010.0' ],
+        [ '245', '10$aTytuł' ],
+        [ '852', '  $b48OMNIS_NETWORK$89910293591805606' ],
+        map { [ '852', "  $_" ] } @f852
+    );
+}
+
+my $UJ_K   = '$b48OMNIS_UJA$8991017180653905067';
+my $UJ_E   = '$822728325130005067$j0$h200247 I 1$bBJ$p1003663743$cBJ_MAG';
+my $UJ_E2  = '$822728325140005067$j1$bBWF$p1003663744$cBWF';
+my $BN_K   = '$b48OMNIS_NLOP$8991047259389705066';
+my $BN_E   = '$822449456960005066$j1$h2.602.575$bBN_PL$p30001006412843$cbzdk';
+my $LIR_K  = '$b48OMNIS_LIR$8991000000000007891';
+my $LIR_K2 = '$b48OMNIS_LIR$8991000000000007909';
+my $LIR_E  = '$8224902100007909$j1$bLIR_1_1$p510000134792$cGBP';
+
+# --- rozbierz ---------------------------------------------------------------
+
+{
+    my $pola = rozbierz( ksiazka( 'b0000000000001', $UJ_K, $UJ_E ) );
+    is( ref $pola, 'ARRAY', 'poprawny rekord' );
+    is( pole( $pola, '001' ), 'b0000000000001', 'identyfikator z 001' );
+}
+
+sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
+
+{
+    my $r = ksiazka('b0000000000002');
+    my $zly = $r =~ s/245(\d{9})/2X5$1/r;
+    is( przyczyna($zly), 'etykieta nietrzycyfrowa', 'etykieta z literą' );
+    is( przyczyna( $r =~ s/245(\d{9})/24 $1/r ), 'etykieta nietrzycyfrowa',
+        'etykieta ze spacją' );
+    is( przyczyna( substr( $r, 0, -1 ) ), 'urwany rekord', 'urwany' );
+    is( przyczyna( 'x' . substr( $r, 1 ) ), 'błędna długość w liderze', 'lider' );
+    my $baza = substr $r, 12, 5;
+    is( przyczyna( substr( $r, 0, 12 ) . sprintf( '%05d', $baza + 1 ) . substr( $r, 17 ) ),
+        'błędny adres bazowy', 'adres bazowy' );
+    my $dlugie = $r =~ s/245[0-9]{4}/2450099/r;
+    is( przyczyna($dlugie), 'błędna pozycja lub długość pola', 'długość pola' );
+    my $sep = ksiazka('b0000000000003') =~ s/Tytuł/Tyt\x1Eł/r;
+    is( przyczyna($sep), 'liczba pól niezgodna z katalogiem', 'separator w treści' );
+    is( przyczyna( surowy( [ '001', 'b1' ], [ '001', 'b2' ] ) ), 'powtórzone pole 001',
+        'dwa 001' );
+    is( przyczyna( surowy( [ '245', '10$aX' ] ) ), 'brak pola 001', 'bez 001' );
+    my ( $pola, undef, $uwaga ) = rozbierz( surowy( [ '001', "b0000000000004\n" ] ) );
+    is( pole( $pola, '001' ), 'b0000000000004', 'nowa linia usunięta z 001' );
+    is( $uwaga, 'b0000000000004<0A>', 'poprawka zgłoszona' );
+    is( pole( scalar rozbierz( surowy( [ '001', " b00 01\xC2\xA0\t" ] ) ), '001' ), 'b0001',
+        'spacje, twarda spacja i tabulator usunięte' );
+    ok( !defined( ( rozbierz( surowy( [ '001', 'b0000000000004' ] ) ) )[2] ),
+        'bez poprawki: brak uwagi' );
+    is( przyczyna( surowy( [ '001', 'B0000000000004' ] ) ), 'błędna treść pola 001',
+        'wielka litera B' );
+    is( przyczyna( surowy( [ '001', 'b00000000a0004' ] ) ), 'błędna treść pola 001',
+        'litera wśród cyfr' );
+    is( przyczyna( surowy( [ '001', 'b' ] ) ), 'błędna treść pola 001', 'samo b' );
+    is( id_awaryjny( surowy( [ '001', "b0000000000004\n" ] ) ), 'b0000000000004',
+        'identyfikator mimo śmieci po nim' );
+    is( id_awaryjny($zly), 'b0000000000002', 'identyfikator odrzuconego' );
+}
+
+# --- pola_852 ---------------------------------------------------------------
+
+{
+    my $pola = rozbierz( ksiazka( 'b1', $UJ_K, $UJ_E, $UJ_E2, $BN_K,
+            '$8$j1$bXX$p1', '$822449456960005066$j1$bBN_PL$p2' ) );
+    my ( $k, $e, $bez ) = pola_852($pola);
+    is_deeply( $k,
+        { 5067 => '48OMNIS_UJA', 5066 => '48OMNIS_NLOP', 5606 => '48OMNIS_NETWORK' },
+        'krótkie pola: przyrostek -> instytucja' );
+    is_deeply( $e, { 5067 => { BJ => 1, BWF => 1 }, 5066 => { BN_PL => 1 } },
+        'egzemplarze wg przyrostka' );
+    is_deeply( $bez, ['XX'], 'egzemplarz bez $8' );
+
+    my ( $mapa, $spory ) = mapa_instytucji(
+        { 5067 => { '48OMNIS_UJA' => 10 }, 7909 => { '48OMNIS_LIR' => 5, 'INNA' => 1 } } );
+    is( $mapa->{7909}, '48OMNIS_LIR', 'przyrostek -> najczęstsza instytucja' );
+    is( scalar @$spory, 1, 'spór zgłoszony' );
+
+    my ( $inst, $bib ) = posiadacze( odkoduj_egz( zakoduj_egz($e) ),
+        { %$mapa, 5066 => '48OMNIS_NLOP' } );
+    is( $inst, '48OMNIS_NLOP|48OMNIS_UJA', 'instytucje' );
+    is( $bib, '48OMNIS_NLOP:BN_PL|48OMNIS_UJA:BJ|48OMNIS_UJA:BWF', 'biblioteki' );
+    ($inst) = posiadacze( { 1234 => ['A'], 5606 => ['B'] }, { 5606 => '48OMNIS_NETWORK' } );
+    is( $inst, '?1234', 'nieznany przyrostek, sieć pominięta' );
+}
+
+# --- przebieg całości, dwa dni ---------------------------------------------
+
+my $tmp = tempdir( CLEANUP => 1 );
+$WYNIKI = "$tmp/wyniki";
+make_path($WYNIKI);
+
+sub plik ( $nazwa, @rekordy ) {
+    my $p = "$tmp/$nazwa";
+    open my $f, '>:raw', $p or die;
+    print {$f} @rekordy;
+    close $f;
+    return $p;
+}
+
+sub tsv_plik ($p) {
+    open my $f, '<:raw', $p or die "$p: $!";
+    return [ map { chomp; [ split /\t/, $_, -1 ] } <$f> ];
+}
+
+my @dzien1 = (
+    ksiazka( 'b0000000000010', $UJ_K, $UJ_E ),
+    ksiazka( 'b0000000000011', $BN_K ),                       # bez egzemplarzy
+    ksiazka( 'b0000000000012', $LIR_K, $LIR_E ),              # LIR: 7891 / 7909
+    ksiazka( 'b0000000000013', $LIR_K2, $BN_K, $BN_E ),
+    ksiazka( 'b0000000000014', $UJ_K, $UJ_E ) =~ s/245(\d{9})/2X5$1/r,
+    ksiazka( 'b0000000000015', $UJ_K, $UJ_E ),
+    ksiazka( 'b0000000000010', $BN_K, $BN_E ),                # powtórzone 001
+    ( map { ksiazka( sprintf( 'b00000000001%02d', $_ ), $BN_K, $BN_E ) } 0 .. 39 ),
+);
+%opcje = ( procesy => 3, limit => 0 );
+make_path("$WYNIKI/2026-12-15");
+przetworz( plik( 'd1.marc', @dzien1 ), "$WYNIKI/2026-12-15", '2026-12-15' );
+
+{
+    my $r = { map { $_->[0] => $_ } @{ tsv_plik("$WYNIKI/2026-12-15/rekordy.tsv") } };
+    is( scalar keys %$r, 45, 'wszystkie poprawne rekordy, bez powtórzeń' );
+    is( $r->{b0000000000010}[2], '48OMNIS_UJA', 'z powtórzonych zostaje pierwszy' );
+    is( $r->{b0000000000011}[2], '', 'krótkie pole bez egz. to nie posiadacz' );
+    is( $r->{b0000000000012}[2], '48OMNIS_LIR',
+        'egzemplarz LIR przypisany przez przyrostek z innego rekordu' );
+    is( $r->{b0000000000012}[3], '48OMNIS_LIR:LIR_1_1', 'biblioteka LIR' );
+    is( $r->{b0000000000010}[1], '20261216101010.0', 'data z 005' );
+    my $odrz = tsv_plik("$WYNIKI/2026-12-15/odrzucone.tsv");
+    is_deeply( [ map { $_->[0] } @$odrz ], ['b0000000000014'], 'odrzucony rekord' );
+    is_deeply( tsv_plik("$WYNIKI/2026-12-15/duplikaty.tsv"), [ ['b0000000000010'] ],
+        'duplikat zapisany' );
+    ok( -e "$WYNIKI/2026-12-15/.kompletny", 'przebieg kompletny' );
+}
+
+my @dzien2 = (
+    ksiazka( 'b0000000000010', $UJ_K, $UJ_E, $BN_K, $BN_E ),  # nowy posiadacz
+    ksiazka( 'b0000000000012', $LIR_K, $LIR_E ),
+    ksiazka( 'b0000000000013', $LIR_K2, $BN_K, $BN_E ) =~ s/20261216101010/20261217090000/r,
+    ksiazka( 'b0000000000015' ),                              # stracił posiadacza
+    ksiazka( 'b0000000000020', $UJ_K, $UJ_E ),                # nowy
+    ( map { ksiazka( sprintf( 'b00000000001%02d', $_ ), $BN_K, $BN_E ) } 0 .. 39 ),
+);
+make_path("$WYNIKI/2026-12-16");
+przetworz( plik( 'd2.marc', @dzien2 ), "$WYNIKI/2026-12-16", '2026-12-16' );
+
+{
+    my $k = "$WYNIKI/2026-12-16";
+    is_deeply( [ map { $_->[0] } @{ tsv_plik("$k/nowe.tsv") } ], ['b0000000000020'], 'nowe' );
+    is_deeply( [ map { $_->[0] } @{ tsv_plik("$k/usuniete.tsv") } ], ['b0000000000011'],
+        'usunięte' );
+    is_deeply( tsv_plik("$k/zmienione-005.tsv"),
+        [ [ 'b0000000000013', '20261216101010.0', '20261217090000.0' ] ], 'zmienione 005' );
+    is_deeply(
+        tsv_plik("$k/zmienieni-posiadacze.tsv"),
+        [ [ 'b0000000000010', '48OMNIS_NLOP', '' ], [ 'b0000000000015', '', '48OMNIS_UJA' ] ],
+        'zmienieni posiadacze: dodani, usunięci'
+    );
+}
+
+# Podział na zakresy: każda liczba procesów daje ten sam wynik
+for my $p ( 1, 2, 7, 16 ) {
+    %opcje = ( procesy => $p, limit => 0 );
+    my $k = "$tmp/p$p";
+    make_path($k);
+    local $WYNIKI = "$tmp/pusty$p";
+    przetworz( "$tmp/d1.marc", $k, '2026-12-15' );
+    is( scalar @{ tsv_plik("$k/rekordy.tsv") }, 45, "$p procesów: 45 rekordów" );
+}
+
+%opcje = ( procesy => 3, limit => 10 );
+make_path("$tmp/limit");
+przetworz( "$tmp/d1.marc", "$tmp/limit", '2026-12-15' );
+is( scalar @{ tsv_plik("$tmp/limit/rekordy.tsv") }, 10, 'limit' );
+ok( !-e "$tmp/limit/.kompletny", 'próba nie jest kompletnym przebiegiem' );
+
+# --- daty i sprzątanie ------------------------------------------------------
+
+is( dni_wczesniej( '2026-03-01', 1 ), '2026-02-28', 'dzień wcześniej' );
+is( dni_wczesniej( '2026-03-30', 1 ), '2026-03-29', 'zmiana czasu' );
+{
+    our $DANE;
+    local $DANE   = "$tmp/s/dane";
+    local $WYNIKI = "$tmp/s/wyniki";
+    make_path( map { ( "$DANE/$_", "$WYNIKI/$_" ) }
+          qw( 2026-12-13 2026-12-14 2026-12-15 2026-12-16 2026-12-14-proba inne ) );
+    sprzataj( '2026-12-16', 2 );
+    opendir my $d, $DANE;
+    is_deeply( [ sort grep { !/^\./ } readdir $d ], [qw( 2026-12-15 2026-12-16 inne )],
+        'zostają 2 dni i katalogi spoza wzorca' );
+    opendir $d, $WYNIKI;
+    is( scalar( grep { !/^\./ } readdir $d ), 3, 'wyniki tak samo' );
+}
+
+done_testing;

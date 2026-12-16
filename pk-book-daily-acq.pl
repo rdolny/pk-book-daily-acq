@@ -1,0 +1,655 @@
+#!/usr/bin/perl
+
+# pk-book-daily-acq.pl - codzienne przetwarzanie zrzutu książek z Połączonych
+# Katalogów (data.bn.org.pl) dla działów gromadzenia.
+#
+# Kroki 1-3:
+#   1. odsianie rekordów o błędnej strukturze (w tym etykiety nietrzycyfrowe),
+#   2. porównanie z poprzednim przebiegiem (nowe, usunięte, zmienione),
+#   3. ustalenie instytucji posiadających egzemplarze (pola 852).
+#
+# Plik jest dzielony na zakresy bajtów, każdy czyta osobny proces. Wszystkie
+# dane rekordu są traktowane jako bajty: kody i identyfikatory są w ASCII,
+# a pozostała treść przechodzi do plików wynikowych bez zmian.
+
+use v5.36;
+
+use Cwd            qw( abs_path );
+use Fcntl          qw( :flock );
+use File::Basename qw( dirname );
+use File::Path     qw( make_path remove_tree );
+use Getopt::Long;
+use HTTP::Tiny;
+use POSIX       qw( strftime );
+use Time::HiRes qw( time );
+
+my $KORZEN = dirname( abs_path(__FILE__) );
+our $WYNIKI = "$KORZEN/wyniki";
+our $DANE   = "$KORZEN/dane";
+our $URL    = 'https://data.bn.org.pl/db/networks/bibs-ksiazka.marc';
+our $ZRZUT  = 'bibs-ksiazka.marc';
+
+# Strefa sieciowa Almy: jest w prawie każdym rekordzie, ale nie jest
+# posiadaczem
+our $SIEC = '48OMNIS_NETWORK';
+
+our %opcje = ( procesy => 0, limit => 0 );
+
+my $start = time;
+my $LOG;
+
+# ----------------------------------------------------------------------------
+# Krok 1: struktura rekordu
+#
+# Zwraca listę pól [ tag, treść ] albo ( undef, przyczyna, szczegóły ).
+# ----------------------------------------------------------------------------
+
+sub rozbierz ($r) {
+    my $dl = length $r;
+    return ( undef, 'urwany rekord', '' ) if substr( $r, -1 ) ne "\x1D";
+    return ( undef, 'za krótki rekord', $dl ) if $dl < 26;
+
+    my $ld = substr $r, 0, 5;
+    return ( undef, 'błędna długość w liderze', "$ld, a rekord ma $dl" )
+      if $ld !~ /^[0-9]{5}$/ || $ld != $dl;
+
+    my $baza = substr $r, 12, 5;
+    return ( undef, 'błędny adres bazowy', widoczne($baza) )
+      if $baza !~ /^[0-9]{5}$/
+      || $baza < 25
+      || $baza >= $dl
+      || ( $baza - 25 ) % 12
+      || substr( $r, $baza - 1, 1 ) ne "\x1E";
+
+    my @kat  = unpack '(a3 a4 a5)*', substr( $r, 24, $baza - 25 );
+    my @tagi = map { $kat[ 3 * $_ ] } 0 .. @kat / 3 - 1;
+    my @zle  = grep { !/^[0-9]{3}$/ } @tagi;
+    return ( undef, 'etykieta nietrzycyfrowa', join ' ', map { widoczne($_) } @zle )
+      if @zle;
+
+    my @pola;
+    for ( my $i = 0 ; $i < @kat ; $i += 3 ) {
+        my ( $tag, $ile, $od ) = @kat[ $i .. $i + 2 ];
+        return ( undef, 'błędna pozycja lub długość pola', $tag )
+          if "$ile$od" !~ /^[0-9]{9}$/
+          || $ile < 1
+          || $baza + $od + $ile > $dl - 1
+          || substr( $r, $baza + $od + $ile - 1, 1 ) ne "\x1E";
+        push @pola, [ $tag, substr( $r, $baza + $od, $ile - 1 ) ];
+    }
+
+    my $separatory = substr( $r, $baza ) =~ tr/\x1E//;
+    return ( undef, 'liczba pól niezgodna z katalogiem',
+        "katalog: " . @pola . ", separatory: $separatory" )
+      if $separatory != @pola;
+
+    my @f001 = grep { $_->[0] eq '001' } @pola;
+    return ( undef, 'brak pola 001', '' ) unless @f001;
+    return ( undef, 'powtórzone pole 001', scalar @f001 ) if @f001 > 1;
+
+    # Białe znaki (też twarda spacja) są usuwane; zostać musi "b" i cyfry
+    my $f001 = $f001[0][1];
+    ( my $id = $f001 ) =~ s/[\t\n\x0B\f\r ]|\xC2\xA0//g;
+    return ( undef, 'błędna treść pola 001', widoczne($f001) )
+      if $id !~ /\Ab[0-9]+\z/;
+    $f001[0][1] = $id;
+
+    return \@pola unless wantarray;
+    return ( \@pola, undef, $id ne $f001 ? widoczne($f001) : undef );
+}
+
+# Identyfikator rekordu, którego nie dało się rozebrać
+sub id_awaryjny ($r) {
+    my ($id) = $r =~ /\x1E(b[0-9]{6,})/;
+    return $id // '?';
+}
+
+sub widoczne ($t) {
+    return $t =~ s/([^\x21-\x7E])/sprintf '<%02X>', ord $1/ger;
+}
+
+sub pole ( $pola, $tag ) {
+    my ($p) = grep { $_->[0] eq $tag } @$pola;
+    return $p ? $p->[1] : '';
+}
+
+# ----------------------------------------------------------------------------
+# Krok 3: pola 852
+#
+# Krótkie 852 ($b i $8) mówi, że rekord jest w katalogu instytucji: $b to kod
+# instytucji, $8 to MMS ID rekordu. Pełne 852 to egzemplarz: $8 to ID zasobu,
+# $b biblioteka w instytucji. Ostatnie cztery cyfry $8 to kod instytucji
+# w Almie i tylko one łączą egzemplarz z instytucją.
+#
+# Zwraca: { przyrostek => instytucja } z krótkich pól,
+#         { przyrostek => { biblioteka => liczba egz. } } z pełnych,
+#         [ biblioteki egzemplarzy bez przyrostka ].
+# ----------------------------------------------------------------------------
+
+sub pola_852 ($pola) {
+    my ( %krotkie, %egz, @bez );
+    for my $p ( grep { $_->[0] eq '852' } @$pola ) {
+        my ( undef, @pp ) = split /\x1F/, $p->[1];
+        my %pod;
+        for (@pp) {
+            push @{ $pod{ substr $_, 0, 1 } }, substr $_, 1 if length;
+        }
+        next unless %pod;
+        my $s8  = $pod{8}[0] // '';
+        my $suf = $s8 =~ /([0-9]{4})$/ ? $1 : '';
+        my $b   = czysc( $pod{b}[0] // '' );
+        if ( !grep { $_ ne '8' && $_ ne 'b' } keys %pod ) {
+            $krotkie{$suf} = $b if $suf ne '' && $b ne '';
+        }
+        elsif ( $suf eq '' ) {
+            push @bez, $b;
+        }
+        else {
+            $egz{$suf}{$b}++;
+        }
+    }
+    return ( \%krotkie, \%egz, \@bez );
+}
+
+# Znaki, które w plikach wynikowych służą za separatory
+sub czysc ($t) {
+    return $t =~ s/[\x00-\x1F|]/ /gr =~ s/^ +| +$//gr;
+}
+
+# Zapis egzemplarzy w pliku pośrednim: przyrostek\x1Fbiblioteka\x1F...,
+# grupy rozdzielone \x1E, wszystko posortowane
+sub zakoduj_egz ($egz) {
+    return join "\x1E",
+      map { join "\x1F", $_, sort keys %{ $egz->{$_} } } sort keys %$egz;
+}
+
+sub odkoduj_egz ($t) {
+    return { map { my ( $s, @b ) = split /\x1F/; ( $s => \@b ) } split /\x1E/, $t };
+}
+
+# Przyrostek -> instytucja: najczęstszy kod z krótkich pól w całym pliku.
+# Pomija strefę sieciową. Zwraca też przyrostki z kilkoma kodami.
+sub mapa_instytucji ($pary) {
+    my ( %mapa, @spory );
+    for my $suf ( sort keys %$pary ) {
+        my $p = $pary->{$suf};
+        my @k = sort { $p->{$b} <=> $p->{$a} || $a cmp $b } keys %$p;
+        $mapa{$suf} = $k[0];
+        push @spory, "$suf: " . join ', ', map { "$_ ($p->{$_})" } @k if @k > 1;
+    }
+    return ( \%mapa, \@spory );
+}
+
+# Kolumny instytucji i bibliotek dla rekordu. Nieznany przyrostek: "?PPPP".
+sub posiadacze ( $egz, $mapa ) {
+    my ( %inst, @bib );
+    for my $suf ( sort keys %$egz ) {
+        my $i = $mapa->{$suf} // "?$suf";
+        next if $i eq $SIEC;
+        $inst{$i} = 1;
+        push @bib, map { "$i:$_" } @{ $egz->{$suf} };
+    }
+    return ( join( '|', sort keys %inst ), join( '|', sort @bib ) );
+}
+
+# ----------------------------------------------------------------------------
+# Przebieg równoległy
+# ----------------------------------------------------------------------------
+
+sub analizuj ( $plik, $tmp, $procesy ) {
+    my $rozmiar = -s $plik or die "Pusty plik: $plik\n";
+    my %proc;
+    for my $n ( 0 .. $procesy - 1 ) {
+        my $od  = int( $rozmiar * $n / $procesy );
+        my $do  = int( $rozmiar * ( $n + 1 ) / $procesy );
+        my $pid = fork() // die "fork: $!\n";
+        if ( !$pid ) {
+            my $ok = eval {
+                analizuj_zakres( $plik, "$tmp/%s.$n", $od, $do,
+                    limit_procesu( $n, $procesy ) );
+                1;
+            };
+            print STDERR "Proces $n: $@" unless $ok;
+            STDOUT->flush;
+            STDERR->flush;
+            POSIX::_exit( $ok ? 0 : 1 );
+        }
+        $proc{$pid} = $n;
+    }
+    my @zle;
+    while (%proc) {
+        my $pid = waitpid( -1, 0 );
+        last if $pid < 0;
+        my $n = delete $proc{$pid} // next;
+        push @zle, $n if $?;
+    }
+    die "Błąd w procesach: @zle\n" if @zle;
+
+    # Liczniki i pary przyrostek-instytucja ze wszystkich procesów
+    my ( %licz, %pary, %egz_suf );
+    for my $n ( 0 .. $procesy - 1 ) {
+        open my $f, '<:raw', "$tmp/licz.$n" or die "licz.$n: $!\n";
+        while ( my $l = <$f> ) {
+            chomp $l;
+            my ( $co, @k ) = split /\t/, $l;
+            if    ( $co eq 'L' ) { $licz{ $k[0] } += $k[1] }
+            elsif ( $co eq 'K' ) { $pary{ $k[0] }{ $k[1] } += $k[2] }
+            elsif ( $co eq 'E' ) {
+                $egz_suf{ $k[0] }{rekordy}     += $k[1];
+                $egz_suf{ $k[0] }{egzemplarze} += $k[2];
+            }
+        }
+    }
+    return ( \%licz, \%pary, \%egz_suf );
+}
+
+sub limit_procesu ( $n, $procesy ) {
+    my $limit = $opcje{limit} or return undef;
+    return int( $limit / $procesy ) + ( $n < $limit % $procesy ? 1 : 0 );
+}
+
+sub analizuj_zakres ( $plik, $wzor, $od, $do, $limit ) {
+    my %wy;
+    for my $co (qw( rekordy odrzucone bez8 licz )) {
+        open $wy{$co}, '>:raw', sprintf( $wzor, $co ) or die "$co: $!\n";
+    }
+    my ( %licz, %pary, %egz_suf );
+    $licz{$_} = 0 for qw( wszystkie poprawne odrzucone );
+
+    open my $we, '<:raw', $plik or die "$plik: $!\n";
+    local $/ = "\x1D";
+    my $pozycja = $od;
+    if ( $od > 0 ) {
+
+        # Cofnięcie o bajt: zakres może zaczynać się dokładnie na granicy rekordów
+        seek $we, $od - 1, 0;
+        my $reszta = <$we>;
+        $pozycja = tell $we;
+    }
+
+    while ( $pozycja < $do && !( defined $limit && $licz{wszystkie} >= $limit ) )
+    {
+        my $r = <$we> // last;
+        $pozycja = tell $we;
+        $r =~ s/^[\r\n]+//;
+        next if $r eq '';
+        $licz{wszystkie}++;
+
+        my ( $pola, $przyczyna, $szczegoly ) = rozbierz($r);
+        if ( !$pola ) {
+            $licz{odrzucone}++;
+            $licz{"odrzucone: $przyczyna"}++;
+            say { $wy{odrzucone} } tsv( id_awaryjny($r), $przyczyna, $szczegoly );
+            next;
+        }
+        $licz{poprawne}++;
+        $licz{'poprawione 001 (usunięte białe znaki)'}++ if defined $szczegoly;
+        my $id = pole( $pola, '001' );
+
+        my ( $krotkie, $egz, $bez ) = pola_852($pola);
+        $pary{$_}{ $krotkie->{$_} }++ for keys %$krotkie;
+        for my $suf ( keys %$egz ) {
+            $egz_suf{$suf}{rekordy}++;
+            $egz_suf{$suf}{egzemplarze} += $_ for values %{ $egz->{$suf} };
+        }
+        say { $wy{bez8} } tsv( $id, $_ ) for @$bez;
+        $licz{'egzemplarze bez $8'} += @$bez;
+
+        say { $wy{rekordy} } join "\t", $id, czysc( pole( $pola, '005' ) ),
+          zakoduj_egz($egz);
+    }
+
+    my $l = $wy{licz};
+    say {$l} "L\t$_\t$licz{$_}" for sort keys %licz;
+    for my $suf ( sort keys %pary ) {
+        say {$l} "K\t$suf\t$_\t$pary{$suf}{$_}" for sort keys %{ $pary{$suf} };
+    }
+    say {$l} "E\t$_\t$egz_suf{$_}{rekordy}\t$egz_suf{$_}{egzemplarze}"
+      for sort keys %egz_suf;
+    for my $co ( sort keys %wy ) {
+        close $wy{$co} or die "Zapis $co: $!\n";
+    }
+}
+
+sub tsv (@kol) {
+    return join "\t", map { ( $_ // '' ) =~ s/[\t\r\n\x1D-\x1F]/ /gr } @kol;
+}
+
+# ----------------------------------------------------------------------------
+# Scalanie wyników
+# ----------------------------------------------------------------------------
+
+sub polecenie (@cmd) {
+    system(@cmd) == 0 or die "Błąd polecenia: @cmd\n";
+}
+
+sub sortuj ( $cel, @czesci ) {
+    local $ENV{LC_ALL} = 'C';
+    polecenie( 'sort', '-t', "\t", '-k1,1', '-s', '-S', '20%',
+        "--parallel=$opcje{procesy}", '-o', "$cel.tmp", @czesci );
+    rename "$cel.tmp", $cel or die "$cel: $!\n";
+}
+
+# Plik pośredni (posortowany) -> rekordy.tsv z kodami instytucji.
+# Powtórzone 001 trafiają do duplikaty.tsv; zostaje pierwszy rekord.
+sub zapisz_rekordy ( $posrednie, $cel, $duplikaty, $mapa ) {
+    my %ile = ( rekordy => 0, duplikaty => 0, bez_posiadaczy => 0 );
+    my %nieznane;
+    open my $we, '<:raw', $posrednie or die "$posrednie: $!\n";
+    open my $wy, '>:raw', "$cel.tmp" or die "$cel: $!\n";
+    open my $du, '>:raw', $duplikaty or die "$duplikaty: $!\n";
+    my $ostatni;
+    while ( my $l = <$we> ) {
+        chomp $l;
+        my ( $id, $f005, $egz ) = split /\t/, $l, 3;
+        if ( defined $ostatni && $id eq $ostatni ) {
+            say {$du} $id;
+            $ile{duplikaty}++;
+            next;
+        }
+        $ostatni = $id;
+        my ( $inst, $bib ) = posiadacze( odkoduj_egz( $egz // '' ), $mapa );
+        $ile{rekordy}++;
+        $ile{bez_posiadaczy}++ if $inst eq '';
+        $nieznane{$1}++ while $inst =~ /\?([0-9]{4})/g;
+        say {$wy} join "\t", $id, $f005, $inst, $bib;
+    }
+    close $wy or die "$cel: $!\n";
+    close $du or die "$duplikaty: $!\n";
+    rename "$cel.tmp", $cel or die "$cel: $!\n";
+    return ( \%ile, \%nieznane );
+}
+
+sub zapisz_instytucje ( $cel, $mapa, $pary, $egz_suf ) {
+    my %suf = map { $_ => 1 } keys %$pary, keys %$egz_suf;
+    open my $f, '>:raw', $cel or die "$cel: $!\n";
+    say {$f} tsv(qw( przyrostek instytucja rekordy_w_katalogu rekordy_z_egz egzemplarze ));
+    for my $s ( sort keys %suf ) {
+        my $i = $mapa->{$s} // '?';
+        say {$f} tsv( $s, $i, $pary->{$s}{$i} // 0,
+            $egz_suf->{$s}{rekordy} // 0, $egz_suf->{$s}{egzemplarze} // 0 );
+    }
+    close $f or die "$cel: $!\n";
+}
+
+# ----------------------------------------------------------------------------
+# Krok 2: porównanie z poprzednim przebiegiem
+#
+# Oba pliki rekordy.tsv są posortowane bajtowo po identyfikatorze i nie mają
+# powtórzeń. Zmiana posiadaczy to zmiana listy instytucji (bez bibliotek).
+# ----------------------------------------------------------------------------
+
+sub porownaj ( $stary, $nowy, $kat ) {
+    my %ile = map { $_ => 0 } qw( nowe usuniete wspolne zmienione_005 zmienieni_posiadacze );
+    open my $s, '<:raw', $stary or die "$stary: $!\n";
+    open my $n, '<:raw', $nowy  or die "$nowy: $!\n";
+    my %wy;
+    for my $co (qw( nowe usuniete zmienione-005 zmienieni-posiadacze )) {
+        open $wy{$co}, '>:raw', "$kat/$co.tsv" or die "$co: $!\n";
+    }
+
+    my $czytaj = sub ($f) {
+        my $l = <$f> // return undef;
+        chomp $l;
+        return [ split /\t/, $l, -1 ];
+    };
+    my $a = $czytaj->($s);
+    my $b = $czytaj->($n);
+    while ( $a || $b ) {
+        my $por = !$a ? 1 : !$b ? -1 : $a->[0] cmp $b->[0];
+        if ( $por < 0 ) {
+            say { $wy{usuniete} } join "\t", @$a;
+            $ile{usuniete}++;
+        }
+        elsif ( $por > 0 ) {
+            say { $wy{nowe} } join "\t", @$b;
+            $ile{nowe}++;
+        }
+        else {
+            $ile{wspolne}++;
+            if ( $a->[1] ne $b->[1] ) {
+                say { $wy{'zmienione-005'} } join "\t", $b->[0], $a->[1], $b->[1];
+                $ile{zmienione_005}++;
+            }
+            if ( $a->[2] ne $b->[2] ) {
+                my %bylo = map { $_ => 1 } split /\|/, $a->[2];
+                my %jest = map { $_ => 1 } split /\|/, $b->[2];
+                say { $wy{'zmienieni-posiadacze'} } join "\t", $b->[0],
+                  join( '|', sort grep { !$bylo{$_} } keys %jest ),
+                  join( '|', sort grep { !$jest{$_} } keys %bylo );
+                $ile{zmienieni_posiadacze}++;
+            }
+        }
+        $a = $czytaj->($s) if $por <= 0;
+        $b = $czytaj->($n) if $por >= 0;
+    }
+    for my $co ( sort keys %wy ) {
+        close $wy{$co} or die "Zapis $co: $!\n";
+    }
+    return \%ile;
+}
+
+# Ostatni kompletny przebieg sprzed dzisiejszego
+sub poprzedni_przebieg ($dzis) {
+    opendir my $d, $WYNIKI or return undef;
+    my @k = sort grep { /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ && $_ lt $dzis
+          && -e "$WYNIKI/$_/.kompletny" } readdir $d;
+    return @k ? "$WYNIKI/$k[-1]" : undef;
+}
+
+# ----------------------------------------------------------------------------
+# Pobieranie
+# ----------------------------------------------------------------------------
+
+sub pobierz ( $url, $cel ) {
+    my $tmp = "$cel.part";
+    open my $f, '>:raw', $tmp or die "$tmp: $!\n";
+    my $odp = HTTP::Tiny->new( timeout => 300 )->get(
+        $url,
+        {
+            data_callback => sub ( $dane, $ ) {
+                print {$f} $dane or die "Zapis $tmp: $!\n";
+            }
+        }
+    );
+    close $f or die "Zapis $tmp: $!\n";
+    if ( !$odp->{success} ) {
+        unlink $tmp;
+        die "Pobieranie $url: $odp->{status} $odp->{reason} "
+          . ( $odp->{status} == 599 ? $odp->{content} : '' ) . "\n";
+    }
+    my $oczekiwany = $odp->{headers}{'content-length'};
+    my $pobrany = -s $tmp // 0;
+    if ( defined $oczekiwany && $oczekiwany != $pobrany ) {
+        unlink $tmp;
+        die "Pobieranie $url: plik ma $pobrany bajtów zamiast $oczekiwany\n";
+    }
+    rename $tmp, $cel or die "$cel: $!\n";
+    return $odp->{headers}{'last-modified'} // '';
+}
+
+# ----------------------------------------------------------------------------
+
+sub komunikat ($tekst) {
+    my $l = sprintf "%6d s  %s\n", time - $start, $tekst;
+    print $l;
+    print {$LOG} $l if $LOG;
+}
+
+sub liczba_rdzeni () {
+    my $n = `nproc 2>/dev/null` // '';
+    return $n =~ /^(\d+)/ && $1 > 0 ? $1 : 4;
+}
+
+sub przetworz ( $plik, $kat, $dzis ) {
+    my $pelny   = !$opcje{limit};
+    my $procesy = $opcje{procesy};
+    my $tmp     = "$kat/.tmp";
+    remove_tree($tmp);
+    make_path($tmp);
+    my @n = 0 .. $procesy - 1;
+
+    komunikat("Analiza $plik, liczba procesów: $procesy");
+    my ( $licz, $pary, $egz_suf ) = analizuj( $plik, $tmp, $procesy );
+    komunikat("Rekordy: $licz->{wszystkie}, poprawne: $licz->{poprawne}, "
+          . "odrzucone: $licz->{odrzucone}" );
+    komunikat("  $_: $licz->{$_}") for sort grep { /^odrzucone: / } keys %$licz;
+    komunikat("Poprawione 001 (usunięte białe znaki): $_")
+      for grep { $_ } $licz->{'poprawione 001 (usunięte białe znaki)'};
+
+    sortuj( "$kat/odrzucone.tsv", map { "$tmp/odrzucone.$_" } @n );
+    sortuj( "$kat/egzemplarze-bez-8.tsv", map { "$tmp/bez8.$_" } @n );
+    sortuj( "$tmp/rekordy", map { "$tmp/rekordy.$_" } @n );
+
+    my ( $mapa, $spory ) = mapa_instytucji($pary);
+    komunikat( 'Instytucje: ' . ( keys %$mapa ) . ' przyrostków' );
+    komunikat("  UWAGA: przyrostek z kilkoma instytucjami, $_") for @$spory;
+    zapisz_instytucje( "$kat/instytucje.tsv", $mapa, $pary, $egz_suf );
+
+    my ( $ile, $nieznane ) =
+      zapisz_rekordy( "$tmp/rekordy", "$kat/rekordy.tsv", "$kat/duplikaty.tsv",
+        $mapa );
+    komunikat("Zapisane rekordy: $ile->{rekordy}, bez posiadaczy: "
+          . "$ile->{bez_posiadaczy}, powtórzone 001: $ile->{duplikaty}" );
+    komunikat( 'Egzemplarze bez $8: ' . ( $licz->{'egzemplarze bez $8'} // 0 ) )
+      if $licz->{'egzemplarze bez $8'};
+    komunikat("  UWAGA: nieznany przyrostek $_ w $nieznane->{$_} rekordach")
+      for sort keys %$nieznane;
+
+    if ($pelny) {
+        my $poprzedni = poprzedni_przebieg($dzis);
+        if ($poprzedni) {
+            my $p = porownaj( "$poprzedni/rekordy.tsv", "$kat/rekordy.tsv", $kat );
+            komunikat( "Względem $poprzedni: nowe $p->{nowe}, usunięte "
+                  . "$p->{usuniete}, wspólne $p->{wspolne}, w tym zmienione "
+                  . "005: $p->{zmienione_005}, zmienieni posiadacze: "
+                  . $p->{zmienieni_posiadacze} );
+        }
+        else {
+            komunikat('Brak poprzedniego przebiegu: wszystkie rekordy są nowe');
+        }
+        open my $f, '>', "$kat/.kompletny" or die ".kompletny: $!\n";
+        close $f;
+    }
+    remove_tree($tmp);
+}
+
+# Data RRRR-MM-DD przesunięta o podaną liczbę dni
+sub dni_wczesniej ( $data, $dni ) {
+    my ( $r, $m, $d ) = split /-/, $data;
+    my $t = POSIX::mktime( 0, 0, 12, $d, $m - 1, $r - 1900 );
+    return strftime( '%Y-%m-%d', localtime( $t - 86400 * $dni ) );
+}
+
+# Usuwa katalogi dni (RRRR-MM-DD, także -proba) starsze niż ostatnie $dni dni
+sub sprzataj ( $data, $dni ) {
+    return unless $dni;
+    my $granica = dni_wczesniej( $data, $dni - 1 );
+    for my $kat ( $DANE, $WYNIKI ) {
+        opendir my $d, $kat or next;
+        for my $k ( sort readdir $d ) {
+            next unless $k =~ /^([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-proba)?$/;
+            next if $1 ge $granica;
+            remove_tree("$kat/$k");
+            komunikat("Usunięto $kat/$k");
+        }
+    }
+}
+
+sub spakuj ($plik) {
+    unlink "$plik.zst";
+    polecenie( 'zstd', '-q', '-T0', '--rm', $plik, '-o', "$plik.zst" );
+}
+
+sub rozpakuj ($zst) {
+    ( my $plik = $zst ) =~ s/\.zst$//;
+    polecenie( 'zstd', '-q', '-d', '-T0', '-f', $zst, '-o', $plik );
+    return $plik;
+}
+
+my $UZYCIE = <<'EOF';
+Użycie: pk-book-daily-acq.pl [opcje]
+
+  --local          zrzut już pobrany do dane/RRRR-MM-DD/ zamiast pobierania
+  --data RRRR-MM-DD  data zrzutu i przebiegu (domyślnie: dzisiaj)
+  --plik ŚCIEŻKA   gotowy plik ISO 2709 (nie jest pakowany ani usuwany)
+  --limit N        najwyżej N rekordów (próba: wyniki w katalogu RRRR-MM-DD-proba,
+                   bez porównania z poprzednim przebiegiem)
+  --procesy N      liczba procesów (domyślnie: liczba rdzeni)
+  --trzymaj N      dni, z których zostają zrzuty i wyniki (2; 0: bez usuwania)
+  --help           ten opis
+EOF
+
+sub main () {
+    $| = 1;
+    $opcje{trzymaj} = 2;
+    GetOptions( \%opcje, 'local', 'data=s', 'plik=s', 'limit=i', 'procesy=i',
+        'trzymaj=i', 'help' )
+      && !@ARGV
+      or die $UZYCIE;
+    if ( $opcje{help} ) { print $UZYCIE; return }
+    die "--plik i --local wykluczają się\n" if $opcje{plik} && $opcje{local};
+    die "Brak pliku $opcje{plik}\n" if $opcje{plik} && !-s $opcje{plik};
+    die "Wartości liczbowe nie mogą być ujemne\n"
+      if grep { $opcje{$_} < 0 } qw( limit procesy trzymaj );
+    my $data = $opcje{data} // strftime( '%Y-%m-%d', localtime );
+    die "Błędna data: $data\n"
+      unless $data =~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
+      && dni_wczesniej( $data, 0 ) eq $data;
+    $opcje{procesy} ||= liczba_rdzeni();
+
+    make_path( $WYNIKI, $DANE );
+    open my $blokada, '>', "$WYNIKI/.lock" or die "$WYNIKI/.lock: $!\n";
+    flock $blokada, LOCK_EX | LOCK_NB or die "Skrypt jest już uruchomiony\n";
+
+    my $kat = "$WYNIKI/$data" . ( $opcje{limit} ? '-proba' : '' );
+    remove_tree($kat);
+    make_path($kat);
+    open $LOG, '>', "$kat/przebieg.log" or die "przebieg.log: $!\n";
+    $LOG->autoflush(1);
+
+    # Zrzut: --plik zostaje bez zmian; pobrany jest po przetworzeniu pakowany,
+    # a rozpakowany z .zst usuwany
+    my $plik = $opcje{plik};
+    my $po;
+    if ( !$plik ) {
+        make_path("$DANE/$data");
+        $plik = "$DANE/$data/$ZRZUT";
+        if ( $opcje{local} ) {
+            if ( -s $plik ) {
+                $po = 'spakuj';
+            }
+            elsif ( -s "$plik.zst" ) {
+                komunikat("Rozpakowuję $plik.zst");
+                rozpakuj("$plik.zst");
+                $po = 'usun';
+            }
+            else {
+                die "Brak pliku $plik ani $plik.zst\n";
+            }
+        }
+        else {
+            komunikat("Pobieram $URL");
+            my $zmiana = pobierz( $URL, $plik );
+            komunikat( 'Pobrano ' . ( -s $plik ) . " bajtów, Last-Modified: $zmiana" );
+            $po = 'spakuj';
+        }
+    }
+
+    przetworz( $plik, $kat, $data );
+
+    if ( ( $po // '' ) eq 'spakuj' ) {
+        komunikat("Pakuję $plik");
+        spakuj($plik);
+        komunikat( "Spakowano: " . ( -s "$plik.zst" ) . ' bajtów' );
+    }
+    elsif ( ( $po // '' ) eq 'usun' ) {
+        unlink $plik;
+    }
+    sprzataj( strftime( '%Y-%m-%d', localtime ), $opcje{trzymaj} );
+    komunikat("Wyniki w $kat");
+}
+
+main() unless caller;
+
+1;
