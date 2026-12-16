@@ -7,10 +7,10 @@ Projekt jest w przygotowaniu.
 ## Przetwarzanie
 
 1. **Odsianie błędnych rekordów**: rekordów z polami o etykietach innych niż trzy cyfry oraz rekordów o uszkodzonej strukturze.
-2. **Porównanie z Koha**: które rekordy są nowe, a których nie ma już w pliku (te oznaczamy jako skasowane).
+2. **Porównanie z Koha**: które rekordy są nowe, które się zmieniły, a których nie ma już w pliku (te oznaczamy polem 977).
 3. **Posiadacze**: z pól 852 ustalamy, które instytucje mają egzemplarze danej książki.
-4. **Dodanie nowych rekordów do Koha**: bez pól 852, za to z polami dodatkowymi (do ustalenia).
-5. **Aktualizacja informacji o posiadaczach w Koha** (do ustalenia).
+4. **Dodanie nowych rekordów do Koha**: bez pól 852, za to z polami 976, 978 i 979 (zob. [Ustalenia dla Koha](#ustalenia-dla-koha)).
+5. **Aktualizacja rekordów w Koha**: posiadacze (976), stan (977) i zmiany opisu. Posiadacze są zapisani w opisie, więc wszystko to zmiany rekordu bibliograficznego; egzemplarzy w Koha nie ma.
 
 Plik jest przetwarzany równolegle, przez tyle procesów, ile jest procesorów. Skrypt będzie uruchamiany codziennie z crona.
 
@@ -92,3 +92,63 @@ Liczba instytucji z egzemplarzami w rekordzie:
 ### Błędne rekordy
 
 W zrzucie z 16.12.2026 nie ma ani jednego rekordu z etykietą inną niż trzy cyfry ani z uszkodzonym katalogiem, długością czy separatorami. Z pola 001 są usuwane białe znaki (spacje, tabulatory, końce linii, twarda spacja); dziś dotyczy to 4 rekordów. Po tym 001 musi mieć postać `b` i same cyfry, inaczej rekord jest odrzucany. Kontrola i tak zostaje, bo takie rekordy pojawiają się w innych zrzutach BN (np. w `bibs-all.marc`, gdy pole przekracza 9999 bajtów).
+
+### Rekordy, których nie ma w pliku
+
+Porównanie zrzutów z 15.12 i 16.12.2026: z 368 rekordów, których zabrakło w pliku, 367 jest w BN usuniętych (API `bibs.json?id=…&deleted=true` zwraca `"deleted": true`):
+
+- 172: scalenie duplikatów; egzemplarze (te same kody kreskowe i ID zasobów) są dziś w innym rekordzie,
+- 178: rekord bez egzemplarzy (w 13 MMS ID instytucji przeszło do innego rekordu, czyli też scalenie),
+- 17: rekord usunięty razem z egzemplarzami, których nie ma w żadnym innym rekordzie.
+
+Jeden rekord istnieje w BN dalej, ale stracił rodzaj „książka” i wypadł z pliku. W drugą stronę: 59 z 543 nowych rekordów ma daty utworzenia sprzed lat, więc najpewniej weszły do pliku po zmianie rodzaju.
+
+## Ustalenia dla Koha
+
+Rekordy nie są usuwane z Koha. Zostają, żeby w interfejsie bibliotekarza było widać, co i kiedy zniknęło z PK.
+
+| Pole | Podpola | Kiedy jest |
+|---|---|---|
+| 976 (powtarzalne) | `$a` kod instytucji z egzemplarzami (np. `48OMNIS_UJA`), jedno pole na instytucję | gdy rekord ma posiadaczy |
+| 977 (niepowtarzalne) | `$a` stan: `usunięty w BN` albo `poza plikiem książek`; `$d` data zmiany stanu (RRRR-MM-DD); `$s` 001 rekordu, z którym scalono | tylko gdy rekordu nie ma w pliku; brak pola oznacza rekord aktywny |
+| 978 (niepowtarzalne) | `$a` data dodania rekordu do Koha (RRRR-MM-DD) | w rekordach dodanych po pierwszym załadowaniu |
+| 979 (niepowtarzalne) | `$a` data utworzenia rekordu w BN z 008/00-05, z wiekiem (RRRR-MM-DD) | gdy 008/00-05 to poprawna data |
+
+- 977 przechowuje tylko obecny stan, bez historii. Gdy rekord wraca do pliku, pole 977 jest usuwane, a 978 zostaje bez zmian.
+- Rekord oznaczony polem 977 zachowuje pola 976 z ostatniego przebiegu, w którym był w pliku (ostatni znany stan posiadaczy).
+- 979: rok `rr` z 008/00-05 od `00` do dwóch ostatnich cyfr bieżącego roku daje `20rr` (data nie może być późniejsza niż dzień przebiegu), a od `80` do `99` daje `19rr`. Pozostałe lata (dziś `27`–`79`), daty nieistniejące (np. 31 lutego) i wartości z niecyframi są błędne: pole nie jest dodawane. W zrzucie z 16.12.2026 dotyczy to ok. 3,5 tys. rekordów (0,08%).
+- Stan „usunięty w BN” albo „poza plikiem książek” ustala zapytanie do API BN.
+- Etykiety 976–979 nie występują w danych PK (BN używa 902, 920, 924 i 950) ani w domyślnym frameworku Koha (942, 952, 999).
+- Wszystkie cztery pola trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty (zakresy, sortowanie), `979$a` jako data z fasetą, `977$s` wyszukiwane. Pola nie są widoczne w OPAC.
+
+### Posiadacze w opisie, nie jako egzemplarze
+
+Posiadacze są zapisani w polu 976 rekordu bibliograficznego, a nie jako egzemplarze Koha (jeden na instytucję). Powody:
+
+- skala: egzemplarzy byłoby 15,7 mln (średnio 3,7 na rekord), a w opisie nie ma ich wcale; pierwsze załadowanie i reindeksacja są szybsze,
+- jeden mechanizm aktualizacji: zmiana posiadaczy to zwykła zmiana rekordu (`ModBiblio`), tak jak zmiana pól 977–979, w jednej transakcji ze stanem w `pk_stan`,
+- kody instytucji zostają takie jak w PK; `branchcode` w Koha ma najwyżej 10 znaków, a kody PK do 15,
+- nic nie udaje egzemplarzy do wypożyczenia (dostępność, rezerwacje).
+
+Koszt tego wyboru: nie działają wbudowane narzędzia egzemplarzowe Koha („Ogranicz do biblioteki”, wyszukiwanie egzemplarzy, raporty po `homebranch`). Filtrowanie odbywa się przez wyszukiwanie i fasetę na `976$a`, skonfigurowane w `mappings.yaml`.
+
+Liczba posiadaczy nie jest ani zapisywana, ani indeksowana.
+
+### Słownik instytucji: wartości autoryzowane PK_INST
+
+Nazwy instytucji są w kategorii wartości autoryzowanych `PK_INST`, powiązanej z `976$a` we frameworku: kod wartości to kod instytucji z PK, opis to nazwa. Kody PK mieszczą się bez skracania (`authorised_value` ma do 80 znaków). Tabela `branches` się do tego nie nadaje: `branchcode` ma najwyżej 10 znaków, a każdy wpis byłby dla Koha prawdziwą biblioteką (logowanie, czytelnicy, reguły wypożyczeń).
+
+**Utworzenie** (przed pierwszym załadowaniem):
+
+1. Kategoria `PK_INST` w Koha (*Administracja → Wartości autoryzowane*).
+2. Wartości: wszystkie instytucje z krótkich 852 w pliku (lista jak w `instytucje.tsv`), bez `48OMNIS_NETWORK`. W danych PK nie ma nazw, więc opis bibliotekarski i opis OPAC dostają na początek kod, a nazwy uzupełnia bibliotekarz.
+3. Powiązanie `976$a` z `PK_INST` we frameworku MARC.
+
+**Utrzymanie** (codziennie, w skrypcie):
+
+- Instytucja, której nie ma jeszcze w `PK_INST`, jest dopisywana z kodem jako tymczasową nazwą. Skrypt zgłasza ją w podsumowaniu przebiegu, żeby bibliotekarz uzupełnił nazwę.
+- Skrypt nigdy nie zmienia opisów istniejących wartości; nazwy poprawia się ręcznie w Koha.
+- Instytucja, która zniknęła z pliku, zostaje w `PK_INST`, bo jej kod może być w polach 976 rekordów oznaczonych polem 977 (ostatni znany stan). Skrypt tylko to zgłasza.
+- Wartość z `PK_INST` usuwa się ręcznie i tylko wtedy, gdy żaden rekord nie ma jej w 976.
+
+Do sprawdzenia w docelowej wersji Koha: czy faseta Elasticsearch na `976$a` pokazuje opis wartości autoryzowanej, czy kod. Jeśli kod, skrypt zapisze w `976$b` nazwę z `PK_INST` i faseta będzie na `976$b`. Wtedy zmiana nazwy w `PK_INST` wymaga aktualizacji rekordów z tym kodem: skrypt porówna nazwy z tymi z poprzedniego przebiegu i zaktualizuje rekordy, w których się zmieniły.
