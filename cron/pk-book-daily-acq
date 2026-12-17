@@ -1,0 +1,11 @@
+# Codzienny przebieg pk-book-daily-acq. Instalacja (nazwa bez kropki, inaczej
+# cron pominie plik):
+#
+#   sudo install -m 644 cron/pk-book-daily-acq /etc/cron.d/pk-book-daily-acq
+#   sudo nano /etc/cron.d/pk-book-daily-acq     # adres w MAILTO, ścieżka
+#
+# MAILTO: adres codziennego podsumowania (OK albo BLAD w temacie).
+
+MAILTO=adres@example.org
+
+19 19 * * * root /home/rd/pk-book-daily-acq/cron/codziennie.sh

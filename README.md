@@ -330,3 +330,25 @@ sudo koha-shell katalog -c "perl $PWD/koha/aktualizuj.pl" 2>&1 | tee -a aktualiz
 ```
 
 Skrypt sprawdzono lokalnie na zaślepkach Koha z bazą SQLite (rekordy zapisywane jako MARCXML jak w Koha) i rekordach z prawdziwego zrzutu, na czterech kolejnych „dniach”: brak zmian po pierwszym załadowaniu, nowe rekordy z 978, zmienione rekordy, 977 z prawdziwego API BN (oba stany i stan nieznany), powrót rekordu do pliku (977 usunięte, 978 zachowane), dopisanie instytucji do `PK_INST`, ponowne uruchomienie bez zmian, próg znikniętych, błędy zapisu i indeksu.
+
+## Codzienny przebieg z crona
+
+Codziennie o 19:19 cron (jako root) uruchamia `cron/codziennie.sh`, który:
+
+1. uruchamia `pk-book-daily-acq.pl` jako właściciel katalogu projektu (pobranie zrzutu, kroki 1–3),
+2. gdy to się udało, uruchamia `koha/aktualizuj.pl --data <dziś> --procesy 8` przez `koha-shell katalog` (kroki 4–5),
+3. zapisuje pełny dziennik w `dzienniki/RRRR-MM-DD.log` (dzienniki starsze niż 90 dni są usuwane),
+4. wysyła e-mailem na adres z `MAILTO` podsumowanie: temat `pk-book-daily-acq RRRR-MM-DD: OK` albo `BLAD`, w treści dziennik bez wierszy postępu i z liczbą rekordów oznaczonych 977 według stanu.
+
+Dwa przebiegi naraz się nie uruchomią (blokada `dzienniki/.lock`). Rekord `b0000002532133` (wskaźnik „`” w polu 388) daje codziennie `BŁĄD`, więc dopóki BN go nie poprawi, temat wiadomości to `BLAD`; inne błędy widać w treści.
+
+Instalacja (wpis w `/etc/cron.d` musi mieć nazwę bez kropki):
+
+```
+sudo install -m 644 cron/pk-book-daily-acq /etc/cron.d/pk-book-daily-acq
+sudo nano /etc/cron.d/pk-book-daily-acq     # adres w MAILTO; ścieżka, gdy projekt jest gdzie indziej
+```
+
+Poczta idzie przez `/usr/sbin/sendmail` (tu: msmtp). Ręczne uruchomienie całości tak jak z crona: `sudo MAILTO=adres cron/codziennie.sh`.
+
+Zmienne dla `cron/codziennie.sh` (można je ustawić w pliku crona): `PK_INSTANCJA` (domyślnie `katalog`), `PK_PROCESY` (8), `PK_TRZYMAJ_DZIENNIKI` (90).
