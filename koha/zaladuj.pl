@@ -45,6 +45,8 @@ GetOptions( \%o, 'data=s', 'procesy=i', 'partia=i', 'limit=i', 'proba', 'help' )
 print $UZYCIE and exit if $o{help};
 die "--procesy i --partia muszą być dodatnie\n" if $o{procesy} < 1 || $o{partia} < 1;
 
+$| = 1;    # postęp od razu w dzienniku, także przez potok do tee
+
 my $start = time;
 sub pisz ($t) { say strftime( '%H:%M:%S ', localtime ), $t }
 
