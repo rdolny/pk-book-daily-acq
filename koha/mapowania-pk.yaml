@@ -1,0 +1,102 @@
+# Pola wyszukiwania Elasticsearch dla pól 976-979 (indeks biblios).
+#
+# Format jak w mappings.yaml Koha. Plik nie jest używany wprost: skrypt
+# koha/scal-mapowania.pl dokleja go do domyślnego mappings.yaml z instalacji
+# Koha. Szczegóły w README, sekcja "Konfiguracja Koha".
+#
+# Typ "date" Koha indeksuje jak tekst. Zakresy dat działają na podpolu .raw,
+# np. pk-dodano.raw:[2026-12-01 TO 2026-12-31], bo RRRR-MM-DD sortuje się
+# jak data.
+---
+biblios:
+  pk-instytucja:
+    label: Instytucja PK
+    type: ''
+    facet_order: 11
+    authorised_value_category: PK_INST
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: 1
+      marc_field: 976a
+      marc_type: marc21
+      sort: 0
+      suggestible: ''
+  pk-stan:
+    label: Stan w PK
+    type: ''
+    facet_order: 12
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: 1
+      marc_field: 977a
+      marc_type: marc21
+      sort: 0
+      suggestible: ''
+  pk-data-stanu:
+    label: Data zmiany stanu w PK
+    type: date
+    facet_order: 13
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: 1
+      marc_field: 977d
+      marc_type: marc21
+      sort: 1
+      suggestible: ''
+  pk-scalono:
+    label: Scalono z rekordem
+    type: ''
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: ''
+      marc_field: 977s
+      marc_type: marc21
+      sort: 0
+      suggestible: ''
+  pk-dodano:
+    label: Data dodania do Koha
+    type: date
+    facet_order: 14
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: 1
+      marc_field: 978a
+      marc_type: marc21
+      sort: 1
+      suggestible: ''
+  pk-utworzono:
+    label: Data utworzenia w BN
+    type: date
+    facet_order: 15
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: 1
+      marc_field: 979a
+      marc_type: marc21
+      sort: 1
+      suggestible: ''
+  pk-rok-utworzenia:
+    label: Rok utworzenia w BN
+    type: ''
+    facet_order: 16
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: 1
+      marc_field: 979a_/0-3
+      marc_type: marc21
+      sort: 0
+      suggestible: ''

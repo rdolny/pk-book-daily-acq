@@ -121,7 +121,7 @@ Rekordy nie są usuwane z Koha. Zostają, żeby w interfejsie bibliotekarza był
 - 979: rok `rr` z 008/00-05 od `00` do dwóch ostatnich cyfr bieżącego roku daje `20rr` (data nie może być późniejsza niż dzień przebiegu), a od `80` do `99` daje `19rr`. Pozostałe lata (dziś `27`–`79`), daty nieistniejące (np. 31 lutego) i wartości z niecyframi są błędne: pole nie jest dodawane. W zrzucie z 16.12.2026 dotyczy to ok. 3,5 tys. rekordów (0,08%).
 - Stan „usunięty w BN” albo „poza plikiem książek” ustala zapytanie do API BN.
 - Etykiety 976–979 nie występują w danych PK (BN używa 902, 920, 924 i 950) ani w domyślnym frameworku Koha (942, 952, 999).
-- Wszystkie cztery pola trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty (zakresy, sortowanie), `979$a` jako data z fasetą, `977$s` wyszukiwane. Pola nie są widoczne w OPAC.
+- Wszystkie cztery pola trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty z fasetą (zakresy, sortowanie), `979$a` jako data z fasetą na pełnej dacie i na roku (zob. [Konfiguracja Koha](#konfiguracja-koha)), `977$s` wyszukiwane. Pola nie są widoczne w OPAC.
 
 ### Posiadacze w opisie, nie jako egzemplarze
 
@@ -153,7 +153,7 @@ Nazwy instytucji są w kategorii wartości autoryzowanych `PK_INST`, powiązanej
 - Instytucja, która zniknęła z pliku, zostaje w `PK_INST`, bo jej kod może być w polach 976 rekordów oznaczonych polem 977 (ostatni znany stan). Skrypt tylko to zgłasza.
 - Wartość z `PK_INST` usuwa się ręcznie i tylko wtedy, gdy żaden rekord nie ma jej w 976.
 
-Do sprawdzenia w docelowej wersji Koha: czy faseta Elasticsearch na `976$a` pokazuje opis wartości autoryzowanej, czy kod. Jeśli kod, skrypt zapisze w `976$b` nazwę z `PK_INST` i faseta będzie na `976$b`. Wtedy zmiana nazwy w `PK_INST` wymaga aktualizacji rekordów z tym kodem: skrypt porówna nazwy z tymi z poprzedniego przebiegu i zaktualizuje rekordy, w których się zmieniły.
+Faseta Elasticsearch na `976$a` pokazuje opis z `PK_INST`, a nie kod: pole wyszukiwania `pk-instytucja` ma ustawioną kategorię wartości autoryzowanych (`authorised_value_category`), a Koha 25.11 bierze wtedy etykiety faset z tej kategorii (`Koha::SearchEngine::Elasticsearch::Search::_convert_facets`). Kod, którego nie ma w `PK_INST`, dostaje w fasecie pustą etykietę, dlatego nowe instytucje trzeba dopisywać do `PK_INST` przed załadowaniem rekordów, które je zawierają.
 
 ### Rekord dla Koha
 
@@ -169,3 +169,67 @@ Instytucja o przyrostku `$8`, którego nie ma w mapie przyrostków z całego pli
 Pole 942$c (typ egzemplarza Koha) nie jest wypełniane. Rekordy nie mają egzemplarzy, więc 942$c nie wpływa na nic poza fasetą typu, a ta przy samych książkach nic nie daje. Typ dokumentu w widoku rekordu Koha wylicza z lidera (pozycje 06–07) w arkuszach XSLT (`MARC21slim2intranetDetail.xsl`, `MARC21slim2OPACDetail.xsl` i pliki *Results*), a Elasticsearch indeksuje lider/06 jako `rtype` i lider/07 jako `bib-level`. W próbce zrzutu 99,8% rekordów ma w liderze `am`.
 
 Sprawdzenie na 300 tys. rekordów z 16.12.2026: wszystkie dają się wczytać przez `MARC::Record` bez ostrzeżeń, zbiór 976 zgadza się z kolumną instytucji w `rekordy.tsv`, rekordy są o 30% mniejsze, 979 brakuje w 0,1%.
+
+## Konfiguracja Koha
+
+Pliki w katalogu `koha/`:
+
+| Plik | Co robi |
+|---|---|
+| `framework.sql` | pola 976–979 w domyślnym frameworku MARC; `976$a` powiązane z `PK_INST`; podpola niewidoczne w OPAC, widoczne w interfejsie bibliotekarza i w edytorze (zakładka 9) |
+| `pk-inst.pl` | wypisuje SQL zakładający kategorię `PK_INST` i jej wartości z `instytucje.tsv`; istniejących wartości nie zmienia |
+| `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979, w formacie `mappings.yaml` |
+| `scal-mapowania.pl` | dokleja `mapowania-pk.yaml` do domyślnego `mappings.yaml` z instalacji Koha |
+
+Pola wyszukiwania (wszystkie tylko w interfejsie bibliotekarza):
+
+| Nazwa | Pole | Wyszukiwanie | Faseta | Sortowanie |
+|---|---|---|---|---|
+| `pk-instytucja` | `976$a` | tak | „Instytucja PK”, opisy z `PK_INST` | nie |
+| `pk-stan` | `977$a` | tak | „Stan w PK” | nie |
+| `pk-data-stanu` | `977$d` | tak | „Data zmiany stanu w PK” | tak |
+| `pk-scalono` | `977$s` | tak | nie | nie |
+| `pk-dodano` | `978$a` | tak | „Data dodania do Koha” | tak |
+| `pk-utworzono` | `979$a` | tak | „Data utworzenia w BN” | tak |
+| `pk-rok-utworzenia` | `979$a`, znaki 0–3 | tak | „Rok utworzenia w BN” | nie |
+
+Fasety są w tej kolejności, pod wbudowanymi fasetami Koha. `979$a` ma dwie fasety: na pełnej dacie i na samym roku. Faseta daty pokazuje tylko najliczniejsze wartości (`FacetMaxCount`), więc przy dacie utworzenia w BN, gdzie dni są tysiące, lepiej sprawdza się faseta roku. Faseta `978$a` obejmuje tylko rekordy dodane po pierwszym załadowaniu, bo rekordy z pierwszego załadowania nie mają tego pola.
+
+Typ `date` Koha indeksuje w Elasticsearch jak tekst. Daty RRRR-MM-DD sortują się jednak jak daty, więc zakresy działają na podpolu `.raw`, np. `pk-dodano.raw:[2026-12-01 TO 2026-12-31]`.
+
+Mapowania są w osobnym pliku `mappings.yaml` wskazanym w `koha-conf.xml`, a nie tylko w bazie. Dzięki temu przetrwają „Reset mappings” w Koha. Przy aktualizacji Koha plik trzeba wygenerować od nowa, bo domyślne mapowania mogą się zmienić.
+
+Kolejność (polecenia z sudo uruchamia administrator):
+
+1. Kopia instancji:
+   ```
+   sudo koha-dump katalog
+   ```
+2. Kategoria i wartości `PK_INST` (przed frameworkiem, bo framework się do niej odwołuje):
+   ```
+   perl koha/pk-inst.pl wyniki/RRRR-MM-DD/instytucje.tsv | sudo koha-mysql katalog
+   ```
+3. Framework:
+   ```
+   sudo koha-mysql katalog < koha/framework.sql
+   ```
+4. Plik mapowań i wskazanie go w `koha-conf.xml` (tam jest zakomentowany wiersz `elasticsearch_index_mappings`):
+   ```
+   perl koha/scal-mapowania.pl > /tmp/pk-mappings.yaml
+   sudo install -o root -g katalog-koha -m 640 /tmp/pk-mappings.yaml /etc/koha/sites/katalog/elasticsearch-mappings.yaml
+   sudo grep -n elasticsearch_index_mappings /etc/koha/sites/katalog/koha-conf.xml
+   sudo sed -i.przed-pk 's|^\s*<!-- <elasticsearch_index_mappings>.*| <elasticsearch_index_mappings>/etc/koha/sites/katalog/elasticsearch-mappings.yaml</elasticsearch_index_mappings>|' /etc/koha/sites/katalog/koha-conf.xml
+   sudo grep -n elasticsearch_index_mappings /etc/koha/sites/katalog/koha-conf.xml
+   ```
+5. Wczytanie mapowań z pliku do bazy (zastępuje całą konfigurację wyszukiwania w Koha):
+   ```
+   sudo koha-shell katalog -c "perl -MKoha::SearchEngine::Elasticsearch -e 'Koha::SearchEngine::Elasticsearch->reset_elasticsearch_mappings'"
+   ```
+6. Restart, żeby Koha przestała używać starych definicji z pamięci podręcznej:
+   ```
+   sudo systemctl restart memcached
+   sudo koha-plack --restart katalog
+   sudo koha-es-indexer --restart katalog
+   ```
+
+Indeks Elasticsearch z nowymi mapowaniami powstanie przy przebudowie po pierwszym załadowaniu (`koha-elasticsearch --rebuild -d`).
