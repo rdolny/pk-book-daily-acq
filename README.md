@@ -95,6 +95,8 @@ Liczba instytucji z egzemplarzami w rekordzie:
 
 W zrzucie z 16.12.2026 nie ma ani jednego rekordu z etykietą inną niż trzy cyfry ani z uszkodzonym katalogiem, długością czy separatorami. Z pola 001 są usuwane białe znaki (spacje, tabulatory, końce linii, twarda spacja); dziś dotyczy to 4 rekordów. Po tym 001 musi mieć postać `b` i same cyfry, inaczej rekord jest odrzucany. Kontrola i tak zostaje, bo takie rekordy pojawiają się w innych zrzutach BN (np. w `bibs-all.marc`, gdy pole przekracza 9999 bajtów).
 
+Odrzucane są też rekordy ze znakami sterującymi niedozwolonymi w XML 1.0 (0x00–0x08, 0x0B, 0x0C, 0x0E–0x1D, a w polach kontrolnych 00X także 0x1F). Koha zapisuje rekord jako MARCXML i takiego zapisu nie potrafi potem odczytać ani do indeksu, ani do wyświetlenia. W zrzucie z 16.12.2026 dotyczy to 1 rekordu (`b1000000702783`: znak 0x0E zamiast kodu podpola w polu 700).
+
 ### Rekordy, których nie ma w pliku
 
 Porównanie zrzutów z 15.12 i 16.12.2026: z 368 rekordów, których zabrakło w pliku, 367 jest w BN usuniętych (API `bibs.json?id=…&deleted=true` zwraca `"deleted": true`):

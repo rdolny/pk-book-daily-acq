@@ -96,6 +96,14 @@ sub rozbierz ($r) {
       if $id !~ /\Ab[0-9]+\z/;
     $f001[0][1] = $id;
 
+    # Znaki sterujące niedozwolone w XML 1.0 (w polach kontrolnych także
+    # 1F) psują MARCXML zapisany w Koha: rekordu nie da się potem odczytać
+    for my $p (@pola) {
+        my $zle = $p->[0] lt '010' ? qr/[\x00-\x08\x0B\x0C\x0E-\x1F]/ : qr/[\x00-\x08\x0B\x0C\x0E-\x1D]/;
+        return ( undef, 'znak sterujący w polu', "$p->[0] " . widoczne( $p->[1] ) )
+          if $p->[1] =~ $zle;
+    }
+
     return \@pola unless wantarray;
     return ( \@pola, undef, $id ne $f001 ? widoczne($f001) : undef );
 }

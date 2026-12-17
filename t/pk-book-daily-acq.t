@@ -74,6 +74,14 @@ sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
     is( przyczyna( surowy( [ '001', 'b1' ], [ '001', 'b2' ] ) ), 'powtórzone pole 001',
         'dwa 001' );
     is( przyczyna( surowy( [ '245', '10$aX' ] ) ), 'brak pola 001', 'bez 001' );
+    is( przyczyna( surowy( [ '001', 'b5' ], [ '700', "1 \$aN\$\x0Ed (1837-1889)" ] ) ),
+        'znak sterujący w polu', 'znak 0E jako kod podpola' );
+    is( ( rozbierz( surowy( [ '001', 'b5' ], [ '700', "1 \$aN\$\x0Ed (1837-1889)" ] ) ) )[2],
+        '700 1<20><1F>aN<1F><0E>d<20>(1837-1889)', 'szczegóły: pole i treść' );
+    is( przyczyna( surowy( [ '001', 'b5' ], [ '008', "abc\x1Fdef" ] ) ),
+        'znak sterujący w polu', 'separator podpola w polu kontrolnym' );
+    is( przyczyna( surowy( [ '001', 'b5' ], [ '245', "10\$aA\tB\nC\rD\x7F" ] ) ), undef,
+        'tabulator, koniec linii, CR i DEL dozwolone' );
     my ( $pola, undef, $uwaga ) = rozbierz( surowy( [ '001', "b0000000000004\n" ] ) );
     is( pole( $pola, '001' ), 'b0000000000004', 'nowa linia usunięta z 001' );
     is( $uwaga, 'b0000000000004<0A>', 'poprawka zgłoszona' );
