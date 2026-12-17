@@ -180,6 +180,7 @@ Pliki w katalogu `koha/`:
 | `pk-inst.pl` | wypisuje SQL zakładający kategorię `PK_INST` i jej wartości z `instytucje.tsv`; istniejących wartości nie zmienia |
 | `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979, w formacie `mappings.yaml` |
 | `scal-mapowania.pl` | dokleja `mapowania-pk.yaml` do domyślnego `mappings.yaml` z instalacji Koha |
+| `reset-mapowan.pl` | wczytuje mapowania z pliku wskazanego w `koha-conf.xml` do bazy Koha (uruchamiany przez `koha-shell`) |
 
 Pola wyszukiwania (wszystkie tylko w interfejsie bibliotekarza):
 
@@ -223,8 +224,9 @@ Kolejność (polecenia z sudo uruchamia administrator):
    ```
 5. Wczytanie mapowań z pliku do bazy (zastępuje całą konfigurację wyszukiwania w Koha):
    ```
-   sudo koha-shell katalog -c "perl -MKoha::SearchEngine::Elasticsearch -e 'Koha::SearchEngine::Elasticsearch->reset_elasticsearch_mappings'"
+   sudo koha-shell katalog -c "perl $PWD/koha/reset-mapowan.pl"
    ```
+   Skrypt wypisuje plik mapowań i nazwy pól `pk-*` wczytanych do bazy. `koha-shell` owija polecenie w apostrofy, dlatego zamiast `perl -e '…'` jest osobny plik.
 6. Restart, żeby Koha przestała używać starych definicji z pamięci podręcznej:
    ```
    sudo systemctl restart memcached
