@@ -16,6 +16,7 @@
 use v5.36;
 
 use Cwd            qw( abs_path );
+use Digest::MD5    qw( md5_hex );
 use Fcntl          qw( :flock );
 use File::Basename qw( dirname );
 use File::Path     qw( make_path remove_tree );
@@ -262,6 +263,19 @@ sub zloz ( $lider, $pola ) {
     die "Rekord za długi dla ISO 2709: $dl bajtów\n" if $dl > 99999;
     return sprintf( '%05d%s%05d%s', $dl, substr( $lider, 5, 7 ), $baza, substr( $lider, 17, 7 ) )
       . "$kat\x1E$dane\x1D";
+}
+
+# Suma kontrolna rekordu dla Koha: lider (05-11, 17-23) i pola bez 005, bo
+# 005 Koha nadpisuje czasem zapisu. Ta sama suma znaczy, że rekordu w Koha
+# nie trzeba zmieniać.
+sub suma_koha ( $lider, $pola ) {
+    return md5_hex( substr( $lider, 5, 7 ), substr( $lider, 17, 7 ),
+        map { "$_->[0]$_->[1]\x1E" } grep { $_->[0] ne '005' } @$pola );
+}
+
+# Kody instytucji z pól 976, rozdzielone "|"
+sub instytucje_976 ($pola) {
+    return join '|', map { $_->[1] =~ /\x1Fa([^\x1F]*)/ ? $1 : () } grep { $_->[0] eq '976' } @$pola;
 }
 
 # Surowy rekord PK -> ( rekord ISO 2709 dla Koha, [ nieznane przyrostki ] )

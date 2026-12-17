@@ -163,6 +163,18 @@ sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
     is( substr( $koha, 17, 7 ), substr( $r, 17, 7 ), 'lider 17-23 bez zmian' );
     like( $koha, qr/Tytuł/, 'treść bez zmian' );
 
+    my ($nowe) = pola_koha( scalar rozbierz($r), $mapa, $d );
+    is( instytucje_976($nowe), '48OMNIS_NLOP|48OMNIS_UJA', 'instytucje z 976' );
+    my $suma = suma_koha( $r, $nowe );
+    like( $suma, qr/\A[0-9a-f]{32}\z/, 'suma kontrolna' );
+    my @inne005 = map { $_->[0] eq '005' ? [ '005', '20270101000000.0' ] : $_ } @$nowe;
+    is( suma_koha( $r, \@inne005 ), $suma, 'suma nie zależy od 005' );
+    my @inny245 = map { $_->[0] eq '245' ? [ '245', "10\x1FaInny" ] : $_ } @$nowe;
+    isnt( suma_koha( $r, \@inny245 ), $suma, 'suma zależy od treści' );
+    my $lider = $r;
+    substr( $lider, 5, 1, 'c' );
+    isnt( suma_koha( $lider, $nowe ), $suma, 'suma zależy od lidera' );
+
     my $bez = surowy( [ '001', 'b2' ], [ '008', '270101' ], [ '245', '10$aX' ] );
     ($koha) = rekord_koha( $bez, scalar rozbierz($bez), $mapa, $d );
     is_deeply( [ map { $_->[0] } @{ rozbierz($koha) } ],

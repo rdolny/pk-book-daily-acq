@@ -143,7 +143,7 @@ Nazwy instytucji są w kategorii wartości autoryzowanych `PK_INST`, powiązanej
 **Utworzenie** (przed pierwszym załadowaniem):
 
 1. Kategoria `PK_INST` w Koha (*Administracja → Wartości autoryzowane*).
-2. Wartości: wszystkie instytucje z krótkich 852 w pliku (lista jak w `instytucje.tsv`), bez `48OMNIS_NETWORK`. W danych PK nie ma nazw, więc opis bibliotekarski i opis OPAC dostają na początek kod, a nazwy uzupełnia bibliotekarz.
+2. Wartości: wszystkie instytucje z krótkich 852 w pliku (lista jak w `instytucje.tsv`, w zrzucie z 16.12.2026 jest ich 62), bez `48OMNIS_NETWORK`. W danych PK nie ma nazw, więc opis bibliotekarski i opis OPAC dostają na początek kod, a nazwy uzupełnia bibliotekarz.
 3. Powiązanie `976$a` z `PK_INST` we frameworku MARC.
 
 **Utrzymanie** (codziennie, w skrypcie):
@@ -235,3 +235,55 @@ Kolejność (polecenia z sudo uruchamia administrator):
    ```
 
 Indeks Elasticsearch z nowymi mapowaniami powstanie przy przebudowie po pierwszym załadowaniu (`koha-elasticsearch --rebuild -d`).
+
+## Pierwsze załadowanie
+
+Skrypt `koha/zaladuj.pl` działa jako użytkownik instancji (przez `koha-shell`). Jeden proces czyta zrzut z `dane/RRRR-MM-DD/` (także spakowany `zstd`) i rozdziela rekordy między procesy ładujące. Każdy proces:
+
+- buduje rekord dla Koha (bez 852, z 976 i 979), z instytucjami według `wyniki/RRRR-MM-DD/instytucje.tsv`,
+- dodaje go przez `AddBiblio` do domyślnego frameworku, bez indeksowania (`skip_record_index`) i bez łączenia z hasłami wzorcowymi (`disable_autolink`),
+- zapisuje w tej samej transakcji wiersz tabeli `pk_stan`; transakcja obejmuje partię rekordów (domyślnie 500); gdy partia się nie uda, jest wycofywana i ponawiana rekord po rekordzie, a rekordy z błędem trafiają do dziennika.
+
+| Opcja | Znaczenie |
+|---|---|
+| `--data RRRR-MM-DD` | zrzut i mapa instytucji z tego dnia (domyślnie ostatni kompletny przebieg) |
+| `--procesy N` | procesy ładujące (domyślnie 4) |
+| `--partia N` | rekordów w jednej transakcji (domyślnie 500) |
+| `--limit N` | tylko N pierwszych rekordów zrzutu |
+| `--proba` | bez zapisu do bazy: buduje rekordy i sprawdza, czy `MARC::Record` je wczytuje |
+
+Przed startem skrypt sprawdza, czy Koha jest gotowa: MARC21, wyłączone `CataloguingLog` i `OAI-PMH:AutoUpdateSets`, pola 976–979 w domyślnym frameworku, wszystkie instytucje w `PK_INST`. Jeśli w `biblio` są rekordy spoza `pk_stan`, odmawia ładowania (poza `--proba`).
+
+**Wznawianie.** Po przerwaniu (Ctrl-C, awaria) baza wycofuje niezatwierdzone partie, a kolejne uruchomienie z tą samą datą pomija rekordy, które są już w `pk_stan`. Skrypt odmawia wznowienia z innego zrzutu. Ładowanie z `--limit` też można potem dokończyć uruchomieniem bez limitu.
+
+**Tabela `pk_stan`** (zakłada ją skrypt): `bn_id` (001, klucz), `biblionumber` (unikalny, klucz obcy do `biblio` z `ON DELETE CASCADE`), `suma` (MD5 rekordu dla Koha bez 005, bo 005 Koha nadpisuje czasem zapisu), `instytucje` (kody z 976), `stan` (977$a; przy pierwszym załadowaniu pusty), `przebieg` (data zrzutu).
+
+Pole 005 z BN nie zachowuje się w Koha: `ModBiblioMarc` wpisuje tam czas zapisu w Koha.
+
+Kolejność:
+
+1. Kopia: `sudo koha-dump katalog`
+2. Usunięcie dotychczasowych rekordów (tylko instancja testowa, usuwa też kaskadowo powiązane rezerwacje, półki, tagi itp.):
+   ```
+   sudo koha-mysql katalog < koha/wyczysc-rekordy.sql
+   ```
+3. Próba na części zrzutu, bez zapisu:
+   ```
+   sudo koha-shell katalog -c "perl $PWD/koha/zaladuj.pl --proba --limit 100000"
+   ```
+4. Ładowanie na próbę, żeby zmierzyć tempo (dziennik do pliku):
+   ```
+   sudo koha-shell katalog -c "perl $PWD/koha/zaladuj.pl --limit 20000 --procesy 4" 2>&1 | tee zaladuj.log
+   ```
+5. Dokończenie (wznawia od miejsca, w którym skończył krok 4); trwa godzinami, więc najlepiej w `tmux` albo `screen`:
+   ```
+   sudo koha-shell katalog -c "perl $PWD/koha/zaladuj.pl --procesy 6" 2>&1 | tee -a zaladuj.log
+   ```
+6. Indeks Elasticsearch od nowa, z mapowaniami `pk-*`:
+   ```
+   sudo koha-elasticsearch --rebuild -d -b -p 8 katalog
+   ```
+
+Na czas ładowania można przyspieszyć MariaDB (`innodb_flush_log_at_trx_commit = 2`, większy `innodb_buffer_pool_size`) i potem przywrócić poprzednie ustawienia.
+
+Skrypt sprawdzono lokalnie na zaślepkach Koha (baza, `AddBiblio`, transakcje) z prawdziwym `MARC::Record` i zrzutem z 16.12.2026: równoległe ładowanie, wycofanie partii z błędnym rekordem i ponowienie rekord po rekordzie, wznowienie bez duplikatów, blokady przy rekordach spoza `pk_stan` i przy brakach w `PK_INST`.
