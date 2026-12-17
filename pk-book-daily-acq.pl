@@ -3,10 +3,11 @@
 # pk-book-daily-acq.pl - codzienne przetwarzanie zrzutu książek z Połączonych
 # Katalogów (data.bn.org.pl) dla działów gromadzenia.
 #
-# Kroki 1-3:
+# Kroki 1-3 i budowanie rekordu dla Koha (krok 4, bez ładowania):
 #   1. odsianie rekordów o błędnej strukturze (w tym etykiety nietrzycyfrowe),
 #   2. porównanie z poprzednim przebiegiem (nowe, usunięte, zmienione),
-#   3. ustalenie instytucji posiadających egzemplarze (pola 852).
+#   3. ustalenie instytucji posiadających egzemplarze (pola 852),
+#   4. rekord dla Koha: bez 852, z polami 976 i 979.
 #
 # Plik jest dzielony na zakresy bajtów, każdy czyta osobny proces. Wszystkie
 # dane rekordu są traktowane jako bajty: kody i identyfikatory są w ASCII,
@@ -190,6 +191,83 @@ sub posiadacze ( $egz, $mapa ) {
         push @bib, map { "$i:$_" } @{ $egz->{$suf} };
     }
     return ( join( '|', sort keys %inst ), join( '|', sort @bib ) );
+}
+
+# ----------------------------------------------------------------------------
+# Krok 4: rekord dla Koha
+#
+# Z rekordu PK znikają pola 852, a dochodzą 976 (instytucja z egzemplarzami,
+# jedno pole na instytucję) i 979 (data utworzenia rekordu z 008/00-05).
+# Pola 977 i 978 zależą od stanu w Koha i dopisuje je ładowanie.
+# ----------------------------------------------------------------------------
+
+our @POLA_PROJEKTU = qw( 852 976 977 978 979 );
+
+# 008/00-05 (rrmmdd) jako RRRR-MM-DD albo undef. Rok 00..rr bieżącego roku to
+# 20rr (nie później niż $dzis), 80..99 to 19rr, pozostałe są błędne.
+sub data_008 ( $f008, $dzis ) {
+    my ( $rr, $mm, $dd ) = $f008 =~ /\A([0-9]{2})([0-9]{2})([0-9]{2})/ or return;
+    my $rok_dzis = substr $dzis, 0, 4;
+    my $rok =
+        $rr >= 80                    ? 1900 + $rr
+      : $rr <= $rok_dzis % 100       ? 2000 + $rr
+      :                                return;
+    return if $mm < 1 || $mm > 12 || $dd < 1 || $dd > dni_w_miesiacu( $rok, $mm );
+    my $data = sprintf '%04d-%02d-%02d', $rok, $mm, $dd;
+    return if $data gt $dzis;
+    return $data;
+}
+
+sub dni_w_miesiacu ( $rok, $mies ) {
+    return 29 if $mies == 2 && ( $rok % 4 == 0 && $rok % 100 || $rok % 400 == 0 );
+    return (qw( 0 31 28 31 30 31 30 31 31 30 31 30 31 ))[$mies];
+}
+
+# Pola rekordu dla Koha. $mapa: przyrostek -> instytucja (cały plik).
+# Zwraca ( [ pola ], [ nieznane przyrostki ] ); instytucje o nieznanym
+# przyrostku nie trafiają do 976.
+sub pola_koha ( $pola, $mapa, $dzis ) {
+    my ( undef, $egz ) = pola_852($pola);
+    my ($inst) = posiadacze( { map { $_ => [] } keys %$egz }, $mapa );
+    my ( @znane, @nieznane );
+    for ( split /\|/, $inst ) {
+        if (/\A\?(.*)/) { push @nieznane, $1 }
+        else            { push @znane, $_ }
+    }
+
+    my %pomin = map { $_ => 1 } @POLA_PROJEKTU;
+    my @nowe  = map { [ '976', "  \x1Fa$_" ] } @znane;
+    my $data  = data_008( pole( $pola, '008' ), $dzis );
+    push @nowe, [ '979', "  \x1Fa$data" ] if defined $data;
+
+    # Nowe pola wchodzą przed pierwsze pole o większej etykiecie
+    my @wynik;
+    for my $p ( grep { !$pomin{ $_->[0] } } @$pola ) {
+        push @wynik, shift @nowe while @nowe && $nowe[0][0] lt $p->[0];
+        push @wynik, $p;
+    }
+    return ( [ @wynik, @nowe ], \@nieznane );
+}
+
+# Składa rekord ISO 2709. Z lidera brane są pozycje 05-11 i 17-23.
+sub zloz ( $lider, $pola ) {
+    my ( $kat, $dane ) = ( '', '' );
+    for my $p (@$pola) {
+        my $v = "$p->[1]\x1E";
+        $kat .= sprintf '%s%04d%05d', $p->[0], length $v, length $dane;
+        $dane .= $v;
+    }
+    my $baza = 24 + length($kat) + 1;
+    my $dl   = $baza + length($dane) + 1;
+    die "Rekord za długi dla ISO 2709: $dl bajtów\n" if $dl > 99999;
+    return sprintf( '%05d%s%05d%s', $dl, substr( $lider, 5, 7 ), $baza, substr( $lider, 17, 7 ) )
+      . "$kat\x1E$dane\x1D";
+}
+
+# Surowy rekord PK -> ( rekord ISO 2709 dla Koha, [ nieznane przyrostki ] )
+sub rekord_koha ( $r, $pola, $mapa, $dzis ) {
+    my ( $nowe, $nieznane ) = pola_koha( $pola, $mapa, $dzis );
+    return ( zloz( $r, $nowe ), $nieznane );
 }
 
 # ----------------------------------------------------------------------------

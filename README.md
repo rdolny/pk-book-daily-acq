@@ -16,6 +16,8 @@ Plik jest przetwarzany równolegle, przez tyle procesów, ile jest procesorów. 
 
 Na razie działają kroki 1–3. Dopóki nie ma Koha, krok 2 porównuje wynik z ostatnim kompletnym przebiegiem.
 
+Z kroku 4 gotowe jest budowanie rekordu dla Koha (funkcja `rekord_koha`), jeszcze bez ładowania (zob. [Rekord dla Koha](#rekord-dla-koha)).
+
 ## Uruchamianie
 
 ```sh
@@ -152,3 +154,18 @@ Nazwy instytucji są w kategorii wartości autoryzowanych `PK_INST`, powiązanej
 - Wartość z `PK_INST` usuwa się ręcznie i tylko wtedy, gdy żaden rekord nie ma jej w 976.
 
 Do sprawdzenia w docelowej wersji Koha: czy faseta Elasticsearch na `976$a` pokazuje opis wartości autoryzowanej, czy kod. Jeśli kod, skrypt zapisze w `976$b` nazwę z `PK_INST` i faseta będzie na `976$b`. Wtedy zmiana nazwy w `PK_INST` wymaga aktualizacji rekordów z tym kodem: skrypt porówna nazwy z tymi z poprzedniego przebiegu i zaktualizuje rekordy, w których się zmieniły.
+
+### Rekord dla Koha
+
+Rekord ładowany do Koha powstaje z rekordu PK tak:
+
+- usuwane są wszystkie pola 852 oraz pola 976–979, gdyby były w danych PK,
+- dochodzą pola 976 (po jednym na instytucję z egzemplarzami, w kolejności alfabetycznej kodów) i 979 (gdy 008/00-05 to poprawna data),
+- pola 977 i 978 zależą od stanu w Koha, więc dopisuje je ładowanie,
+- nowe pola trafiają w kolejności etykiet, pozostałe pola i ich treść zostają bez zmian, lider zachowuje pozycje 05–11 i 17–23 (długość i adres bazowy są przeliczane).
+
+Instytucja o przyrostku `$8`, którego nie ma w mapie przyrostków z całego pliku, nie trafia do 976, tylko jest zgłaszana.
+
+Pole 942$c (typ egzemplarza Koha) nie jest wypełniane. Rekordy nie mają egzemplarzy, więc 942$c nie wpływa na nic poza fasetą typu, a ta przy samych książkach nic nie daje. Typ dokumentu w widoku rekordu Koha wylicza z lidera (pozycje 06–07) w arkuszach XSLT (`MARC21slim2intranetDetail.xsl`, `MARC21slim2OPACDetail.xsl` i pliki *Results*), a Elasticsearch indeksuje lider/06 jako `rtype` i lider/07 jako `bib-level`. W próbce zrzutu 99,8% rekordów ma w liderze `am`.
+
+Sprawdzenie na 300 tys. rekordów z 16.12.2026: wszystkie dają się wczytać przez `MARC::Record` bez ostrzeżeń, zbiór 976 zgadza się z kolumną instytucji w `rekordy.tsv`, rekordy są o 30% mniejsze, 979 brakuje w 0,1%.

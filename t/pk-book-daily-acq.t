@@ -117,6 +117,58 @@ sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
     is( $inst, '?1234', 'nieznany przyrostek, sieć pominięta' );
 }
 
+# --- rekord dla Koha --------------------------------------------------------
+
+{
+    my $d = '2026-12-16';
+    is( data_008( '261216s2026    pl', $d ), '2026-12-16', '008: dzisiejsza data' );
+    is( data_008( '000101s2000', $d ),     '2000-01-01', '008: rok 00 to 2000' );
+    is( data_008( '991231s1999', $d ),     '1999-12-31', '008: rok 99 to 1999' );
+    is( data_008( '800101s1980', $d ),     '1980-01-01', '008: rok 80 to 1980' );
+    is( data_008( '240229s2024', $d ),     '2024-02-29', '008: 29 lutego w roku przestępnym' );
+    is( data_008( '261217s2026', $d ),     undef, '008: data po dniu przebiegu' );
+    is( data_008( '270101s2027', $d ),     undef, '008: rok 27 błędny' );
+    is( data_008( '790101s1979', $d ),     undef, '008: rok 79 błędny' );
+    is( data_008( '250229s2025', $d ),     undef, '008: 29 lutego w roku zwykłym' );
+    is( data_008( '001301s2000', $d ),     undef, '008: miesiąc 13' );
+    is( data_008( '000100s2000', $d ),     undef, '008: dzień 00' );
+    is( data_008( '0001 1s2000', $d ),     undef, '008: niecyfra' );
+    is( data_008( '',            $d ),     undef, '008: brak pola' );
+    is( data_008( '000229', '2000-12-16' ), '2000-02-29', '008: rok 2000 przestępny' );
+
+    my $mapa = { 5067 => '48OMNIS_UJA', 5066 => '48OMNIS_NLOP', 5606 => '48OMNIS_NETWORK' };
+    my $r    = surowy(
+        [ '001', 'b0000000000001' ],
+        [ '005', '20261216101010.0' ],
+        [ '008', '200513s2020    pl            000 0 pol d' ],
+        [ '245', '10$aTytuł' ],
+        [ '852', "  $UJ_K" ], [ '852', "  $UJ_E" ], [ '852', "  $UJ_E2" ],
+        [ '852', "  $BN_K" ], [ '852', "  $BN_E" ],
+        [ '852', '  $b48OMNIS_NETWORK$89910293591805606' ],
+        [ '852', '  $822000000000001234$j1$bXX$p1' ],
+        [ '920', '  $aPK' ],
+        [ '979', '  $astare' ],
+        [ '999', '  $cstare' ],
+    );
+    my ( $koha, $nieznane ) = rekord_koha( $r, scalar rozbierz($r), $mapa, $d );
+    my $pola = rozbierz($koha);
+    is( ref $pola, 'ARRAY', 'rekord dla Koha ma poprawną strukturę' );
+    is_deeply( [ map { $_->[0] } @$pola ],
+        [qw( 001 005 008 245 920 976 976 979 999 )], 'kolejność pól, bez 852' );
+    is_deeply( [ map { $_->[1] } grep { $_->[0] eq '976' } @$pola ],
+        [ "  \x1Fa48OMNIS_NLOP", "  \x1Fa48OMNIS_UJA" ], '976: instytucje z egzemplarzami' );
+    is( pole( $pola, '979' ), "  \x1Fa2020-05-13", '979 z 008, stare 979 usunięte' );
+    is_deeply( $nieznane, ['1234'], 'nieznany przyrostek zgłoszony' );
+    is( substr( $koha, 5, 7 ), substr( $r, 5, 7 ),   'lider 05-11 bez zmian' );
+    is( substr( $koha, 17, 7 ), substr( $r, 17, 7 ), 'lider 17-23 bez zmian' );
+    like( $koha, qr/Tytuł/, 'treść bez zmian' );
+
+    my $bez = surowy( [ '001', 'b2' ], [ '008', '270101' ], [ '245', '10$aX' ] );
+    ($koha) = rekord_koha( $bez, scalar rozbierz($bez), $mapa, $d );
+    is_deeply( [ map { $_->[0] } @{ rozbierz($koha) } ],
+        [qw( 001 008 245 )], 'bez posiadaczy i z błędną datą: bez 976 i 979' );
+}
+
 # --- przebieg całości, dwa dni ---------------------------------------------
 
 my $tmp = tempdir( CLEANUP => 1 );
@@ -218,7 +270,7 @@ is( dni_wczesniej( '2026-03-30', 1 ), '2026-03-29', 'zmiana czasu' );
     make_path( map { ( "$DANE/$_", "$WYNIKI/$_" ) }
           qw( 2026-12-13 2026-12-14 2026-12-15 2026-12-16 2026-12-14-proba inne ) );
     sprzataj( '2026-12-16', 2 );
-    opendir my $d, $DANE;
+    opendir( my $d, $DANE ) or die;
     is_deeply( [ sort grep { !/^\./ } readdir $d ], [qw( 2026-12-15 2026-12-16 inne )],
         'zostają 2 dni i katalogi spoza wzorca' );
     opendir $d, $WYNIKI;
