@@ -4,6 +4,9 @@
 # koha/scal-mapowania.pl dokleja go do domyślnego mappings.yaml z instalacji
 # Koha. Szczegóły w README, sekcja "Konfiguracja Koha".
 #
+# Sekcja "zmiany" zastępuje podane klucze w polach, które już są w domyślnym
+# mappings.yaml (pole musi tam być).
+#
 # Typ "date" Koha indeksuje jak tekst. Zakresy dat działają na podpolu .raw,
 # np. pk-dodano.raw:[2026-12-01 TO 2026-12-31], bo RRRR-MM-DD sortuje się
 # jak data.
@@ -100,3 +103,14 @@ biblios:
       marc_type: marc21
       sort: 0
       suggestible: ''
+zmiany:
+  biblios:
+    # Domyślnie 040ac; zamiast tego 975a: kod z 040$a bez części od ukośnika
+    # (np. "KR U/75MCh" -> "KR U"), który dopisuje pk-book-daily-acq.pl
+    code-institution:
+      mappings:
+      - facet: '1'
+        marc_field: 975a
+        marc_type: marc21
+        sort: 1
+        suggestible: ''

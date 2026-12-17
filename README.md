@@ -111,6 +111,7 @@ Rekordy nie są usuwane z Koha. Zostają, żeby w interfejsie bibliotekarza był
 
 | Pole | Podpola | Kiedy jest |
 |---|---|---|
+| 975 (powtarzalne) | `$a` kod instytucji katalogującej z 040$a: część przed pierwszym ukośnikiem (`KR U/75MCh` → `KR U`, `KR 282` bez zmian), bez skrajnych spacji i powtórzeń, jedno pole na kod; 040 zostaje bez zmian | gdy rekord ma 040$a |
 | 976 (powtarzalne) | `$a` kod instytucji z egzemplarzami (np. `48OMNIS_UJA`), jedno pole na instytucję | gdy rekord ma posiadaczy |
 | 977 (niepowtarzalne) | `$a` stan: `usunięty w BN` albo `poza plikiem książek`; `$d` data zmiany stanu (RRRR-MM-DD); `$s` 001 rekordu, z którym scalono | tylko gdy rekordu nie ma w pliku; brak pola oznacza rekord aktywny |
 | 978 (niepowtarzalne) | `$a` data dodania rekordu do Koha (RRRR-MM-DD) | w rekordach dodanych po pierwszym załadowaniu |
@@ -120,8 +121,8 @@ Rekordy nie są usuwane z Koha. Zostają, żeby w interfejsie bibliotekarza był
 - Rekord oznaczony polem 977 zachowuje pola 976 z ostatniego przebiegu, w którym był w pliku (ostatni znany stan posiadaczy).
 - 979: rok `rr` z 008/00-05 od `00` do dwóch ostatnich cyfr bieżącego roku daje `20rr` (data nie może być późniejsza niż dzień przebiegu), a od `80` do `99` daje `19rr`. Pozostałe lata (dziś `27`–`79`), daty nieistniejące (np. 31 lutego) i wartości z niecyframi są błędne: pole nie jest dodawane. W zrzucie z 16.12.2026 dotyczy to ok. 3,5 tys. rekordów (0,08%).
 - Stan „usunięty w BN” albo „poza plikiem książek” ustala zapytanie do API BN.
-- Etykiety 976–979 nie występują w danych PK (BN używa 902, 920, 924 i 950) ani w domyślnym frameworku Koha (942, 952, 999).
-- Wszystkie cztery pola trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty z fasetą (zakresy, sortowanie), `979$a` jako data z fasetą na pełnej dacie i na roku (zob. [Konfiguracja Koha](#konfiguracja-koha)), `977$s` wyszukiwane. Pola nie są widoczne w OPAC.
+- Etykiety 975–979 nie występują w danych PK (w zrzucie z 16.12.2026 z 9XX są tylko 902, 920, 924 i 950) ani w domyślnym frameworku Koha (942, 952, 999).
+- Wszystkie pięć pól trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `975$a` w fasecie `code-institution` (zamiast domyślnego `040ac`), `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty z fasetą (zakresy, sortowanie), `979$a` jako data z fasetą na pełnej dacie i na roku (zob. [Konfiguracja Koha](#konfiguracja-koha)), `977$s` wyszukiwane. Pola nie są widoczne w OPAC.
 
 ### Posiadacze w opisie, nie jako egzemplarze
 
@@ -159,10 +160,11 @@ Faseta Elasticsearch na `976$a` pokazuje opis z `PK_INST`, a nie kod: pole wyszu
 
 Rekord ładowany do Koha powstaje z rekordu PK tak:
 
-- usuwane są wszystkie pola 852 oraz pola 976–979, gdyby były w danych PK,
-- dochodzą pola 976 (po jednym na instytucję z egzemplarzami, w kolejności alfabetycznej kodów) i 979 (gdy 008/00-05 to poprawna data),
+- usuwane są wszystkie pola 852 oraz pola 975–979, gdyby były w danych PK,
+- dochodzą pola 975 (kody z 040$a przed ukośnikiem, w kolejności wystąpienia), 976 (po jednym na instytucję z egzemplarzami, w kolejności alfabetycznej kodów) i 979 (gdy 008/00-05 to poprawna data),
 - pola 977 i 978 zależą od stanu w Koha, więc dopisuje je ładowanie,
-- nowe pola trafiają w kolejności etykiet, pozostałe pola i ich treść zostają bez zmian, lider zachowuje pozycje 05–11 i 17–23 (długość i adres bazowy są przeliczane).
+- nowe pola trafiają w kolejności etykiet, pozostałe pola i ich treść zostają bez zmian, lider zachowuje pozycje 05–11 i 17–23 (długość i adres bazowy są przeliczane),
+- lider/09 to zawsze `a` (UTF-8): plik PK jest w UTF-8, ale 5 rekordów w zrzucie z 16.12.2026 ma tam spację (MARC-8), a Koha przy zapisie (MARCXML) „konwertuje” takie rekordy z MARC-8 i psuje polskie znaki.
 
 Instytucja o przyrostku `$8`, którego nie ma w mapie przyrostków z całego pliku, nie trafia do 976, tylko jest zgłaszana.
 
@@ -176,16 +178,17 @@ Pliki w katalogu `koha/`:
 
 | Plik | Co robi |
 |---|---|
-| `framework.sql` | pola 976–979 w domyślnym frameworku MARC; `976$a` powiązane z `PK_INST`; podpola niewidoczne w OPAC, widoczne w interfejsie bibliotekarza i w edytorze (zakładka 9) |
+| `framework.sql` | pola 975–979 w domyślnym frameworku MARC; `976$a` powiązane z `PK_INST`; podpola niewidoczne w OPAC, widoczne w interfejsie bibliotekarza i w edytorze (zakładka 9) |
 | `pk-inst.pl` | wypisuje SQL zakładający kategorię `PK_INST` i jej wartości z `instytucje.tsv`; istniejących wartości nie zmienia |
-| `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979, w formacie `mappings.yaml` |
+| `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979 i zmiana `code-institution` na 975a, w formacie `mappings.yaml` (sekcja `zmiany` zastępuje klucze w polach z pliku domyślnego) |
 | `scal-mapowania.pl` | dokleja `mapowania-pk.yaml` do domyślnego `mappings.yaml` z instalacji Koha |
 | `reset-mapowan.pl` | wczytuje mapowania z pliku wskazanego w `koha-conf.xml` do bazy Koha (uruchamiany przez `koha-shell`) |
 
-Pola wyszukiwania (wszystkie tylko w interfejsie bibliotekarza):
+Pola wyszukiwania (poza `code-institution` tylko w interfejsie bibliotekarza):
 
 | Nazwa | Pole | Wyszukiwanie | Faseta | Sortowanie |
 |---|---|---|---|---|
+| `code-institution` (pole Koha, zmienione) | `975$a` | tak, też w OPAC | „code-institution” | tak |
 | `pk-instytucja` | `976$a` | tak | „Instytucja PK”, opisy z `PK_INST` | nie |
 | `pk-stan` | `977$a` | tak | „Stan w PK” | nie |
 | `pk-data-stanu` | `977$d` | tak | „Data zmiany stanu w PK” | tak |
@@ -238,7 +241,7 @@ Indeks Elasticsearch z nowymi mapowaniami powstanie przy przebudowie po pierwszy
 
 ## Pierwsze załadowanie
 
-Skrypt `koha/zaladuj.pl` działa jako użytkownik instancji (przez `koha-shell`). Jeden proces czyta zrzut z `dane/RRRR-MM-DD/` (także spakowany `zstd`) i rozdziela rekordy między procesy ładujące. Każdy proces:
+Skrypt `koha/zaladuj.pl` działa jako użytkownik instancji (przez `koha-shell`). Każdy z procesów ładujących sam czyta zrzut z `dane/RRRR-MM-DD/` (także spakowany `zstd`) i bierze co N-ty rekord. Pierwsza wersja miała jeden proces rozdzielający rekordy, ale blokował się on na procesie, który akurat zapisywał partię, i przy 4 procesach ładowanie szło w tempie jednego (95 rek./s). Każdy proces:
 
 - buduje rekord dla Koha (bez 852, z 976 i 979), z instytucjami według `wyniki/RRRR-MM-DD/instytucje.tsv`,
 - dodaje go przez `AddBiblio` do domyślnego frameworku, bez indeksowania (`skip_record_index`) i bez łączenia z hasłami wzorcowymi (`disable_autolink`),
@@ -252,7 +255,7 @@ Skrypt `koha/zaladuj.pl` działa jako użytkownik instancji (przez `koha-shell`)
 | `--limit N` | tylko N pierwszych rekordów zrzutu |
 | `--proba` | bez zapisu do bazy: buduje rekordy i sprawdza, czy `MARC::Record` je wczytuje |
 
-Przed startem skrypt sprawdza, czy Koha jest gotowa: MARC21, wyłączone `CataloguingLog` i `OAI-PMH:AutoUpdateSets`, pola 976–979 w domyślnym frameworku, wszystkie instytucje w `PK_INST`. Jeśli w `biblio` są rekordy spoza `pk_stan`, odmawia ładowania (poza `--proba`).
+Przed startem skrypt sprawdza, czy Koha jest gotowa: MARC21, wyłączone `CataloguingLog` i `OAI-PMH:AutoUpdateSets`, pola 975–979 w domyślnym frameworku, wszystkie instytucje w `PK_INST`. Jeśli w `biblio` są rekordy spoza `pk_stan`, odmawia ładowania (poza `--proba`).
 
 **Wznawianie.** Po przerwaniu (Ctrl-C, awaria) baza wycofuje niezatwierdzone partie, a kolejne uruchomienie z tą samą datą pomija rekordy, które są już w `pk_stan`. Skrypt odmawia wznowienia z innego zrzutu. Ładowanie z `--limit` też można potem dokończyć uruchomieniem bez limitu.
 

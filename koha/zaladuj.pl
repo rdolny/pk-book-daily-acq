@@ -4,8 +4,8 @@
 #
 #   sudo koha-shell katalog -c "perl $PWD/koha/zaladuj.pl [opcje]" 2>&1 | tee zaladuj.log
 #
-# Jeden proces czyta zrzut (także spakowany zstd) i rozdziela rekordy między
-# procesy ładujące. Każdy proces buduje rekord dla Koha (bez 852, z 976
+# Procesy ładujące czytają zrzut (także spakowany zstd) każdy osobno
+# i biorą co N-ty rekord. Każdy proces buduje rekord dla Koha (bez 852, z 975, 976
 # i 979) i dodaje go przez AddBiblio bez indeksowania, partiami: rekordy
 # partii i ich wiersze w pk_stan zapisują się w jednej transakcji. Po
 # przerwaniu kolejne uruchomienie pomija rekordy, które są już w pk_stan.
@@ -91,9 +91,9 @@ push @bledy, 'OAI-PMH:AutoUpdateSets jest włączone' if preferencja('OAI-PMH:Au
 
 my ($pola_fw) = $dbh->selectrow_array(
     q{SELECT COUNT(*) FROM marc_tag_structure
-       WHERE frameworkcode = '' AND tagfield IN ('976','977','978','979')}
+       WHERE frameworkcode = '' AND tagfield IN ('975','976','977','978','979')}
 );
-push @bledy, 'domyślny framework nie ma pól 976-979 (koha/framework.sql)' if $pola_fw != 4;
+push @bledy, 'domyślny framework nie ma pól 975-979 (koha/framework.sql)' if $pola_fw != 5;
 
 my %av = map { $_->[0] => 1 } @{
     $dbh->selectall_arrayref(
@@ -150,32 +150,39 @@ pisz( 'Wyszukiwarka: ' . preferencja('SearchEngine') );
 pisz("Wznowienie: $w_stan rekordów już w Koha zostanie pominiętych") if $w_stan;
 
 # --- procesy ładujące -------------------------------------------------------
+#
+# Każdy proces czyta cały zrzut sam (własne zstd) i bierze co N-ty rekord.
+# Wspólny proces czytający blokował się na zapełnionym potoku procesu, który
+# akurat zapisywał partię, a pozostałe czekały bezczynnie.
+
+use POSIX qw( WNOHANG );
 
 my $tmp = tempdir( CLEANUP => 1 );
-my @dzieci;
+my %dzieci;
 for my $nr ( 1 .. $o{procesy} ) {
-    pipe( my $czyt, my $pisz ) or die "pipe: $!\n";
     my $pid = fork // die "fork: $!\n";
     if ( !$pid ) {
-        close $pisz;
-        close $_->{pisz} for @dzieci;
-        my $kod = eval { laduj( $nr, $czyt ); 0 } // do { print STDERR "[$nr] PRZERWANY: $@"; 1 };
+        my $kod = eval { laduj($nr); 0 } // do { print STDERR "[$nr] PRZERWANY: $@"; 1 };
         STDOUT->flush;
         STDERR->flush;
         POSIX::_exit($kod);
     }
-    close $czyt;
-    binmode $pisz;
-    push @dzieci, { nr => $nr, pid => $pid, pisz => $pisz };
+    $dzieci{$pid} = $nr;
 }
 
-sub laduj ( $nr, $we ) {
-    binmode $we;
+sub zapisz_licznik ( $plik, $ile ) {
+    open my $f, '>', "$plik.tmp" or die "$plik.tmp: $!\n";
+    print {$f} map { "$_\t$ile->{$_}\n" } sort keys %$ile;
+    close $f or die "$plik.tmp: $!\n";
+    rename "$plik.tmp", $plik or die "$plik: $!\n";
+}
+
+sub laduj ($nr) {
     my $schema = Koha::Database->schema;
     my $dbh    = C4::Context->dbh;    # po fork DBIx::Class łączy się od nowa
     my $wstaw  = $dbh->prepare(
         'INSERT INTO pk_stan (bn_id, biblionumber, suma, instytucje, przebieg) VALUES (?, ?, ?, ?, ?)');
-    my %ile = map { $_ => 0 } qw( dodane odrzucone pominiete bledy nieznane );
+    my %ile = map { $_ => 0 } qw( przeczytane dodane odrzucone pominiete bledy nieznane );
     my @partia;
 
     my $dodaj = sub ($p) {
@@ -194,24 +201,24 @@ sub laduj ( $nr, $we ) {
                 if   ( my @w = $rek->warnings ) { $ile{bledy}++; say STDERR "BŁĄD $p->{id}: MARC::Record: @w" }
                 else                            { $ile{dodane}++ }
             }
-            @partia = ();
-            return;
         }
-        my $ok = eval {
-            $schema->txn_begin;
-            $dodaj->($_) for @partia;
-            $schema->txn_commit;
-            1;
-        };
-        if ($ok) {
+        elsif (
+            eval {
+                $schema->txn_begin;
+                $dodaj->($_) for @partia;
+                $schema->txn_commit;
+                1;
+            }
+          )
+        {
             $ile{dodane} += @partia;
         }
         else {
             # Błąd w partii: wycofanie i ponowienie rekord po rekordzie
             eval { $schema->txn_rollback };
             for my $p (@partia) {
-                my $ok1 = eval { $schema->txn_begin; $dodaj->($p); $schema->txn_commit; 1 };
-                if ($ok1) { $ile{dodane}++; next }
+                my $ok = eval { $schema->txn_begin; $dodaj->($p); $schema->txn_commit; 1 };
+                if ($ok) { $ile{dodane}++; next }
                 my $e = $@ =~ s/\s+\z//r;
                 eval { $schema->txn_rollback };
                 $ile{bledy}++;
@@ -219,10 +226,22 @@ sub laduj ( $nr, $we ) {
             }
         }
         @partia = ();
+        zapisz_licznik( "$tmp/$nr", \%ile );
     };
 
+    my ( $we, $zstd );
+    if ( $plik =~ /\.zst\z/ ) { $zstd = open $we, '-|', 'zstd', '-dcq', $plik or die "zstd: $!\n" }
+    else                      { open $we, '<', $plik or die "$plik: $!\n" }
+    binmode $we;
+
+    my $n = -1;
     local $/ = "\x1D";
     while ( my $r = <$we> ) {
+        $n++;
+        last if $o{limit} && $n >= $o{limit};
+        next if $n % $o{procesy} != $nr - 1;
+        $ile{przeczytane}++;
+
         my ( $pola, $przyczyna, $szcz ) = rozbierz($r);
         if ( !$pola ) {
             $ile{odrzucone}++;
@@ -246,56 +265,49 @@ sub laduj ( $nr, $we ) {
         $zapisz->() if @partia >= $o{partia};
     }
     $zapisz->();
+    zapisz_licznik( "$tmp/$nr", \%ile );
 
-    open my $f, '>', "$tmp/$nr" or die "$tmp/$nr: $!\n";
-    print {$f} map { "$_\t$ile{$_}\n" } sort keys %ile;
-    close $f or die "$tmp/$nr: $!\n";
+    # Przy limicie zstd nie doszedł do końca: zatrzymanie, zanim zgłosi zerwany potok
+    kill 'TERM', $zstd if $o{limit} && $zstd;
+    close $we;
 }
 
-# --- czytanie zrzutu --------------------------------------------------------
+# --- oczekiwanie i postęp ---------------------------------------------------
 
-my ( $we, $zstd );
-if ( $plik =~ /\.zst\z/ ) { $zstd = open $we, '-|', 'zstd', '-dcq', $plik or die "zstd: $!\n" }
-else                      { open $we, '<', $plik or die "$plik: $!\n" }
-binmode $we;
+sub liczniki () {
+    my %s;
+    for my $nr ( 1 .. $o{procesy} ) {
+        open my $f, '<', "$tmp/$nr" or next;
+        while (<$f>) { chomp; my ( $k, $v ) = split /\t/; $s{$k} += $v }
+    }
+    return \%s;
+}
 
-my ( $n, $ostatnio ) = ( 0, time );
-{
-    local $/ = "\x1D";
-    local $SIG{PIPE} = sub { die "Proces ładujący zakończył się przedwcześnie\n" };
-    while ( my $r = <$we> ) {
-        last if $o{limit} && $n >= $o{limit};
-        print { $dzieci[ int( $n / 100 ) % @dzieci ]{pisz} } $r;
-        $n++;
-        if ( time - $ostatnio >= 60 ) {
-            $ostatnio = time;
-            pisz( sprintf 'przekazane: %d (%.0f rek./s)', $n, $n / ( time - $start ) );
-        }
+my ( $porazka, $ostatnio ) = ( 0, time );
+while (%dzieci) {
+    my $pid = waitpid -1, WNOHANG;
+    if ( $pid > 0 ) {
+        if ($?) { $porazka = 1; pisz("Proces $dzieci{$pid} zakończył się błędem ($?)") }
+        delete $dzieci{$pid};
+        next;
+    }
+    sleep 1;
+    if ( time - $ostatnio >= 60 ) {
+        $ostatnio = time;
+        my $s = liczniki();
+        pisz( sprintf 'postęp: przeczytane %d, %s %d (%.0f rek./s)',
+            $s->{przeczytane} // 0, $o{proba} ? 'gotowe' : 'dodane', $s->{dodane} // 0,
+            ( $s->{dodane} // 0 ) / ( time - $start ) );
     }
 }
-close $_->{pisz} for @dzieci;
-# Przy limicie zstd nie doszedł do końca: zatrzymanie, zanim zgłosi zerwany potok
-kill 'TERM', $zstd if $o{limit} && $zstd;
-close $we;
 
-my $porazka = 0;
-for my $d (@dzieci) {
-    waitpid $d->{pid}, 0;
-    if ($?) { $porazka = 1; pisz("Proces $d->{nr} zakończył się błędem ($?)") }
-}
-
-my %suma;
-for my $d (@dzieci) {
-    open my $f, '<', "$tmp/$d->{nr}" or next;
-    while (<$f>) { chomp; my ( $k, $v ) = split /\t/; $suma{$k} += $v }
-}
-
+my $suma = liczniki();
 my $czas = time - $start;
 pisz(
-    sprintf 'Koniec: przeczytane %d, ' . ( $o{proba} ? 'gotowe do dodania' : 'dodane' ) . ' %d, pominięte (już w Koha) %d, odrzucone %d, '
-      . 'błędy %d, z nieznanym przyrostkiem %d; %.0f s (%.0f rek./s)',
-    $n, map( { $suma{$_} // 0 } qw( dodane pominiete odrzucone bledy nieznane ) ), $czas,
-    ( $suma{dodane} // 0 ) / ( $czas || 1 )
+    sprintf 'Koniec: przeczytane %d, ' . ( $o{proba} ? 'gotowe do dodania' : 'dodane' )
+      . ' %d, pominięte (już w Koha) %d, odrzucone %d, błędy %d, z nieznanym przyrostkiem %d; %.0f s (%.0f rek./s)',
+    map( { $suma->{$_} // 0 } qw( przeczytane dodane pominiete odrzucone bledy nieznane ) ), $czas,
+    ( $suma->{dodane} // 0 ) / ( $czas || 1 )
 );
-pisz('Następny krok: sudo koha-elasticsearch --rebuild -d -p 8 katalog') unless $o{proba};
-exit( $porazka || $suma{bledy} ? 1 : 0 );
+pisz('Następny krok: sudo koha-elasticsearch --rebuild -d -b -p 8 katalog') unless $o{proba};
+exit( $porazka || $suma->{bledy} ? 1 : 0 );

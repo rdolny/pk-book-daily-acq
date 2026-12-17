@@ -197,12 +197,13 @@ sub posiadacze ( $egz, $mapa ) {
 # ----------------------------------------------------------------------------
 # Krok 4: rekord dla Koha
 #
-# Z rekordu PK znikają pola 852, a dochodzą 976 (instytucja z egzemplarzami,
-# jedno pole na instytucję) i 979 (data utworzenia rekordu z 008/00-05).
+# Z rekordu PK znikają pola 852, a dochodzą 975 (kod instytucji z 040$a bez
+# części od ukośnika), 976 (instytucja z egzemplarzami, jedno pole na
+# instytucję) i 979 (data utworzenia rekordu z 008/00-05).
 # Pola 977 i 978 zależą od stanu w Koha i dopisuje je ładowanie.
 # ----------------------------------------------------------------------------
 
-our @POLA_PROJEKTU = qw( 852 976 977 978 979 );
+our @POLA_PROJEKTU = qw( 852 975 976 977 978 979 );
 
 # 008/00-05 (rrmmdd) jako RRRR-MM-DD albo undef. Rok 00..rr bieżącego roku to
 # 20rr (nie później niż $dzis), 80..99 to 19rr, pozostałe są błędne.
@@ -217,6 +218,20 @@ sub data_008 ( $f008, $dzis ) {
     my $data = sprintf '%04d-%02d-%02d', $rok, $mm, $dd;
     return if $data gt $dzis;
     return $data;
+}
+
+# Kody instytucji z 040$a (wszystkie pola 040 i podpola $a): część przed
+# pierwszym ukośnikiem, bez skrajnych spacji, bez pustych i powtórzeń, w
+# kolejności wystąpienia. "KR U/75MCh" -> "KR U", "KR 282" bez zmian.
+sub kody_040 ($pola) {
+    my ( %byl, @kody );
+    for my $p ( grep { $_->[0] eq '040' } @$pola ) {
+        while ( $p->[1] =~ /\x1Fa([^\x1F]*)/g ) {
+            my $kod = $1 =~ s{/.*}{}sr =~ s/\A\s+|\s+\z//gr;
+            push @kody, $kod if length $kod && !$byl{$kod}++;
+        }
+    }
+    return @kody;
 }
 
 sub dni_w_miesiacu ( $rok, $mies ) {
@@ -237,7 +252,10 @@ sub pola_koha ( $pola, $mapa, $dzis ) {
     }
 
     my %pomin = map { $_ => 1 } @POLA_PROJEKTU;
-    my @nowe  = map { [ '976', "  \x1Fa$_" ] } @znane;
+    my @nowe  = (
+        ( map { [ '975', "  \x1Fa$_" ] } kody_040($pola) ),
+        ( map { [ '976', "  \x1Fa$_" ] } @znane ),
+    );
     my $data  = data_008( pole( $pola, '008' ), $dzis );
     push @nowe, [ '979', "  \x1Fa$data" ] if defined $data;
 
@@ -250,7 +268,16 @@ sub pola_koha ( $pola, $mapa, $dzis ) {
     return ( [ @wynik, @nowe ], \@nieznane );
 }
 
-# Składa rekord ISO 2709. Z lidera brane są pozycje 05-11 i 17-23.
+# Lider rekordu dla Koha: pozycje 05-11 i 17-23 z rekordu PK, a na 09 zawsze
+# "a" (UTF-8). Plik PK jest w UTF-8, ale kilka rekordów ma na 09 spację
+# (MARC-8); Koha przy zapisie "konwertowałaby" je z MARC-8 i psuła znaki.
+sub lider_koha ($lider) {
+    my $l = substr( $lider, 5, 7 ) . substr( $lider, 17, 7 );
+    substr( $l, 4, 1, 'a' );
+    return $l;
+}
+
+# Składa rekord ISO 2709 z liderem jak w lider_koha.
 sub zloz ( $lider, $pola ) {
     my ( $kat, $dane ) = ( '', '' );
     for my $p (@$pola) {
@@ -261,15 +288,16 @@ sub zloz ( $lider, $pola ) {
     my $baza = 24 + length($kat) + 1;
     my $dl   = $baza + length($dane) + 1;
     die "Rekord za długi dla ISO 2709: $dl bajtów\n" if $dl > 99999;
-    return sprintf( '%05d%s%05d%s', $dl, substr( $lider, 5, 7 ), $baza, substr( $lider, 17, 7 ) )
+    my $l = lider_koha($lider);
+    return sprintf( '%05d%s%05d%s', $dl, substr( $l, 0, 7 ), $baza, substr( $l, 7, 7 ) )
       . "$kat\x1E$dane\x1D";
 }
 
-# Suma kontrolna rekordu dla Koha: lider (05-11, 17-23) i pola bez 005, bo
+# Suma kontrolna rekordu dla Koha: lider (lider_koha) i pola bez 005, bo
 # 005 Koha nadpisuje czasem zapisu. Ta sama suma znaczy, że rekordu w Koha
 # nie trzeba zmieniać.
 sub suma_koha ( $lider, $pola ) {
-    return md5_hex( substr( $lider, 5, 7 ), substr( $lider, 17, 7 ),
+    return md5_hex( lider_koha($lider),
         map { "$_->[0]$_->[1]\x1E" } grep { $_->[0] ne '005' } @$pola );
 }
 

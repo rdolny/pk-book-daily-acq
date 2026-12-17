@@ -119,6 +119,10 @@ sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
 
 # --- rekord dla Koha --------------------------------------------------------
 
+is_deeply( [ kody_040( [ [ '040', "  \x1FaKR 283/RD\x1FcKR 283/RD" ] ] ) ], ['KR 283'], '040$a: KR 283/RD -> KR 283' );
+is_deeply( [ kody_040( [ [ '040', "  \x1FaKR 282" ] ] ) ], ['KR 282'], '040$a: KR 282 bez zmian' );
+is_deeply( [ kody_040( [ [ '040', "  \x1FcKR 282" ] ] ) ], [], '040 bez $a: brak kodu' );
+
 {
     my $d = '2026-12-16';
     is( data_008( '261216s2026    pl', $d ), '2026-12-16', '008: dzisiejsza data' );
@@ -141,12 +145,15 @@ sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
         [ '001', 'b0000000000001' ],
         [ '005', '20261216101010.0' ],
         [ '008', '200513s2020    pl            000 0 pol d' ],
+        [ '040', '  $aKR U/75MCh$bpol$cKR U/75MCh$dWA N' ],
+        [ '040', '  $aKR U /ES/BMaj$aWA N$a/x' ],
         [ '245', '10$aTytuł' ],
         [ '852', "  $UJ_K" ], [ '852', "  $UJ_E" ], [ '852', "  $UJ_E2" ],
         [ '852', "  $BN_K" ], [ '852', "  $BN_E" ],
         [ '852', '  $b48OMNIS_NETWORK$89910293591805606' ],
         [ '852', '  $822000000000001234$j1$bXX$p1' ],
         [ '920', '  $aPK' ],
+        [ '975', '  $astare' ],
         [ '979', '  $astare' ],
         [ '999', '  $cstare' ],
     );
@@ -154,12 +161,21 @@ sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
     my $pola = rozbierz($koha);
     is( ref $pola, 'ARRAY', 'rekord dla Koha ma poprawną strukturę' );
     is_deeply( [ map { $_->[0] } @$pola ],
-        [qw( 001 005 008 245 920 976 976 979 999 )], 'kolejność pól, bez 852' );
+        [qw( 001 005 008 040 040 245 920 975 975 976 976 979 999 )], 'kolejność pól, bez 852' );
+    is_deeply( [ map { $_->[1] } grep { $_->[0] eq '975' } @$pola ],
+        [ "  \x1FaKR U", "  \x1FaWA N" ], '975: 040$a przed ukośnikiem, bez powtórzeń i pustych' );
+    is( scalar( grep { $_->[0] eq '040' && $_->[1] =~ m{75MCh} } @$pola ), 1, '040 bez zmian' );
     is_deeply( [ map { $_->[1] } grep { $_->[0] eq '976' } @$pola ],
         [ "  \x1Fa48OMNIS_NLOP", "  \x1Fa48OMNIS_UJA" ], '976: instytucje z egzemplarzami' );
     is( pole( $pola, '979' ), "  \x1Fa2020-05-13", '979 z 008, stare 979 usunięte' );
     is_deeply( $nieznane, ['1234'], 'nieznany przyrostek zgłoszony' );
     is( substr( $koha, 5, 7 ), substr( $r, 5, 7 ),   'lider 05-11 bez zmian' );
+    {
+        ( my $marc8 = $r ) =~ s/\A(.{9})a/$1 /s;
+        my ($k8) = rekord_koha( $marc8, scalar rozbierz($marc8), $mapa, $d );
+        is( substr( $k8, 9, 1 ), 'a', 'lider/09: spacja (MARC-8) zamieniona na a (UTF-8)' );
+        is( $k8, $koha, 'poza liderem/09 rekord bez zmian' );
+    }
     is( substr( $koha, 17, 7 ), substr( $r, 17, 7 ), 'lider 17-23 bez zmian' );
     like( $koha, qr/Tytuł/, 'treść bez zmian' );
 
