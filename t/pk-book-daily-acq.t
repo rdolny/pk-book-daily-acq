@@ -295,6 +295,28 @@ przetworz( "$tmp/d1.marc", "$tmp/limit", '2026-12-15' );
 is( scalar @{ tsv_plik("$tmp/limit/rekordy.tsv") }, 10, 'limit' );
 ok( !-e "$tmp/limit/.kompletny", 'próba nie jest kompletnym przebiegiem' );
 
+# --- 978 i stan z API BN ----------------------------------------------------
+
+{
+    my $p = [ [ '001', 'b1' ], [ '976', 'x' ], [ '976', 'y' ], [ '979', 'z' ] ];
+    is( join( ' ', map { $_->[0] } @{ wstaw_pole( $p, '978', 'd' ) } ), '001 976 976 978 979',
+        '978 między 976 a 979' );
+    is( join( ' ', map { $_->[0] } @{ wstaw_pole( [ [ '001', 'b1' ], [ '245', 't' ] ], '978', 'd' ) } ),
+        '001 245 978', '978 na końcu' );
+    is( scalar @$p, 4, 'lista wejściowa bez zmian' );
+
+    our ( $USUNIETY, $POZA_PLIK );
+    my $us  = '{"nextPage":"x","bibs":[{"id":3260768,"deleted":true,"kind":"książka"}]}';
+    my $ist = '{"nextPage":"","bibs":[{"id":3260768,"deleted":false}]}';
+    my $nic = '{"nextPage":"","bibs":[]}';
+    is( stan_z_api( 'b0000003260768', $us, undef ), $USUNIETY, 'API: usunięty' );
+    is( stan_z_api( 'b0000003260768', $nic, $ist ), $POZA_PLIK, 'API: istnieje, poza plikiem' );
+    is( stan_z_api( 'b0000003260768', $nic, $nic ), undef, 'API: nieznany' );
+    is( stan_z_api( 'b0000003260769', $us, $ist ), undef, 'API: inny identyfikator' );
+    is( stan_z_api( 'b0000003260768', '<html>błąd', $ist ), $POZA_PLIK, 'API: zła odpowiedź na pierwsze' );
+    is( stan_z_api( 'b0000003260768', $ist, undef ), undef, 'API: nieusunięty w odpowiedzi o usunięte' );
+}
+
 # --- daty i sprzątanie ------------------------------------------------------
 
 is( dni_wczesniej( '2026-03-01', 1 ), '2026-02-28', 'dzień wcześniej' );

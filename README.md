@@ -14,9 +14,7 @@ Projekt jest w przygotowaniu.
 
 Plik jest przetwarzany równolegle, przez tyle procesów, ile jest procesorów. Skrypt będzie uruchamiany codziennie z crona.
 
-Na razie działają kroki 1–3. Dopóki nie ma Koha, krok 2 porównuje wynik z ostatnim kompletnym przebiegiem.
-
-Z kroku 4 gotowe jest budowanie rekordu dla Koha (funkcja `rekord_koha`), jeszcze bez ładowania (zob. [Rekord dla Koha](#rekord-dla-koha)).
+Kroki 1–3 wykonuje `pk-book-daily-acq.pl` (wyniki w plikach TSV; krok 2 porównuje z ostatnim kompletnym przebiegiem). Kroki 4–5 w Koha wykonuje `koha/aktualizuj.pl`, który porównuje zrzut ze stanem zapisanym w Koha (zob. [Codzienna aktualizacja](#codzienna-aktualizacja)). Katalog zasila na początku jednorazowo `koha/zaladuj.pl` (zob. [Pierwsze załadowanie](#pierwsze-załadowanie)).
 
 ## Uruchamianie
 
@@ -185,6 +183,11 @@ Pliki w katalogu `koha/`:
 | `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979 i zmiana `code-institution` na 975a, w formacie `mappings.yaml` (sekcja `zmiany` zastępuje klucze w polach z pliku domyślnego) |
 | `scal-mapowania.pl` | dokleja `mapowania-pk.yaml` do domyślnego `mappings.yaml` z instalacji Koha |
 | `reset-mapowan.pl` | wczytuje mapowania z pliku wskazanego w `koha-conf.xml` do bazy Koha (uruchamiany przez `koha-shell`) |
+| `zaladuj.pl` | pierwsze załadowanie rekordów (zob. [Pierwsze załadowanie](#pierwsze-załadowanie)) |
+| `aktualizuj.pl` | codzienna aktualizacja (zob. [Codzienna aktualizacja](#codzienna-aktualizacja)) |
+| `wspolne.pl` | części wspólne `zaladuj.pl` i `aktualizuj.pl` |
+| `sprawdz-fasety.pl` | po załadowaniu: liczba dokumentów w indeksie wobec `biblio` (z listą brakujących), najczęstsze wartości faset, pola 975–979 przykładowych rekordów |
+| `wyczysc-rekordy.sql` | usuwa wszystkie rekordy i `pk_stan` (tylko instancja testowa) |
 
 Pola wyszukiwania (poza `code-institution` tylko w interfejsie bibliotekarza):
 
@@ -261,7 +264,7 @@ Przed startem skrypt sprawdza, czy Koha jest gotowa: MARC21, wyłączone `Catalo
 
 **Wznawianie.** Po przerwaniu (Ctrl-C, awaria) baza wycofuje niezatwierdzone partie, a kolejne uruchomienie z tą samą datą pomija rekordy, które są już w `pk_stan`. Skrypt odmawia wznowienia z innego zrzutu. Ładowanie z `--limit` też można potem dokończyć uruchomieniem bez limitu.
 
-**Tabela `pk_stan`** (zakłada ją skrypt): `bn_id` (001, klucz), `biblionumber` (unikalny, klucz obcy do `biblio` z `ON DELETE CASCADE`), `suma` (MD5 rekordu dla Koha bez 005, bo 005 Koha nadpisuje czasem zapisu), `instytucje` (kody z 976), `stan` (977$a; przy pierwszym załadowaniu pusty), `przebieg` (data zrzutu).
+**Tabela `pk_stan`** (zakłada ją skrypt): `bn_id` (001, klucz), `biblionumber` (unikalny, klucz obcy do `biblio` z `ON DELETE CASCADE`), `suma` (MD5 rekordu dla Koha bez 005, bo 005 Koha nadpisuje czasem zapisu; bez 977 i 978), `instytucje` (kody z 976), `stan` (977$a; przy pierwszym załadowaniu pusty), `przebieg` (data zrzutu, z którego pochodzi ostatnia zmiana), `dodano` (978$a; przy pierwszym załadowaniu pusta). Kolumnę `dodano` w tabeli założonej przed jej wprowadzeniem dodaje `koha/aktualizuj.pl`.
 
 Pole 005 z BN nie zachowuje się w Koha: `ModBiblioMarc` wpisuje tam czas zapisu w Koha.
 
@@ -292,3 +295,38 @@ Kolejność:
 Na czas ładowania można przyspieszyć MariaDB (`innodb_flush_log_at_trx_commit = 2`, większy `innodb_buffer_pool_size`) i potem przywrócić poprzednie ustawienia.
 
 Skrypt sprawdzono lokalnie na zaślepkach Koha (baza, `AddBiblio`, transakcje) z prawdziwym `MARC::Record` i zrzutem z 16.12.2026: równoległe ładowanie, wycofanie partii z błędnym rekordem i ponowienie rekord po rekordzie, wznowienie bez duplikatów, blokady przy rekordach spoza `pk_stan` i przy brakach w `PK_INST`.
+
+## Codzienna aktualizacja
+
+Skrypt `koha/aktualizuj.pl` działa jako użytkownik instancji (przez `koha-shell`), po `pk-book-daily-acq.pl`, który pobiera zrzut i ustala mapę instytucji (`wyniki/RRRR-MM-DD/instytucje.tsv`). Wymaga kompletnego przebiegu i nie ruszy, póki `pk-book-daily-acq.pl` trzyma blokadę `wyniki/.lock`.
+
+1. **PK_INST**: instytucja z mapy, której nie ma w `PK_INST`, jest dopisywana z kodem jako nazwą (wpis `NOWA INSTYTUCJA` w dzienniku). Instytucja, której nie ma w dzisiejszym pliku, zostaje w `PK_INST` i jest tylko zgłaszana.
+2. **Zrzut**: procesy czytają zrzut (każdy co N-ty rekord), budują rekord dla Koha i porównują jego sumę z `pk_stan` (partiami, jednym zapytaniem na partię):
+   - rekordu nie ma w `pk_stan`: `AddBiblio`, z polem 978 (data zrzutu),
+   - suma jest inna albo rekord ma 977 (wrócił do pliku): `ModBiblio` całym nowym rekordem; 978 zostaje (z `pk_stan.dodano`), 977 znika,
+   - poza tym rekord zostaje bez zmian.
+
+   Zapis jak przy pierwszym załadowaniu: partia rekordów i ich wierszy `pk_stan` w jednej transakcji, a po błędzie ponowienie rekord po rekordzie. Po każdej zatwierdzonej partii zmienione rekordy trafiają do indeksu Elasticsearch (bez kolejki zadań Koha).
+3. **Rekordy, których nie ma w pliku** (w `pk_stan` bez 977, a w zrzucie ich nie było; rekordy odrzucone w kroku 1 się nie liczą, bo są w pliku): dla każdego skrypt pyta API BN (`bibs.json?id=…&deleted=true`, a potem bez `deleted`). Rekord dostaje 977 z `$a usunięty w BN` albo `$a poza plikiem książek` i `$d` z datą zrzutu; reszta opisu, w tym 976, zostaje. Gdy API rekordu nie zna albo nie odpowiada, rekord zostaje bez zmian (wpis `NIEZNANY STAN`) i jest sprawdzany przy następnym przebiegu. Scaleń (`977$s`) skrypt jeszcze nie wykrywa.
+
+Gdy z pliku zniknęło więcej rekordów niż `--maks-znikniete` (domyślnie 5000; między 15 a 16.12.2026 było ich 368), żaden nie dostaje 977, a skrypt kończy się błędem: to zabezpieczenie przed niepełnym zrzutem. Przy `--limit` ten krok jest pomijany.
+
+Ponowne uruchomienie z tym samym zrzutem nic nie psuje: rekordy już zaktualizowane mają tę samą sumę, a te z 977 nie są sprawdzane ponownie.
+
+| Opcja | Znaczenie |
+|---|---|
+| `--data RRRR-MM-DD` | zrzut i mapa instytucji z tego dnia (domyślnie ostatni kompletny przebieg); nie starszy niż stan w Koha |
+| `--procesy N` | procesy (domyślnie 4) |
+| `--partia N` | rekordów w jednym zapytaniu i jednej transakcji (domyślnie 500) |
+| `--limit N` | tylko N pierwszych rekordów zrzutu, bez kroku 3 |
+| `--maks-znikniete N` | próg zabezpieczenia (domyślnie 5000) |
+| `--proba` | bez zapisu: liczy nowe, zmienione i zniknięte rekordy i sprawdza, czy `MARC::Record` wczytuje zmienione; API BN jest pytane |
+
+Kod wyjścia 1 oznacza błąd (zapis, indeks, proces albo przekroczony próg); szczegóły są w dzienniku w wierszach `BŁĄD` i `UWAGA`.
+
+```
+sudo koha-shell katalog -c "perl $PWD/koha/aktualizuj.pl --proba" 2>&1 | tee aktualizuj-proba.log
+sudo koha-shell katalog -c "perl $PWD/koha/aktualizuj.pl" 2>&1 | tee -a aktualizuj.log
+```
+
+Skrypt sprawdzono lokalnie na zaślepkach Koha z bazą SQLite (rekordy zapisywane jako MARCXML jak w Koha) i rekordach z prawdziwego zrzutu, na czterech kolejnych „dniach”: brak zmian po pierwszym załadowaniu, nowe rekordy z 978, zmienione rekordy, 977 z prawdziwego API BN (oba stany i stan nieznany), powrót rekordu do pliku (977 usunięte, 978 zachowane), dopisanie instytucji do `PK_INST`, ponowne uruchomienie bez zmian, próg znikniętych, błędy zapisu i indeksu.

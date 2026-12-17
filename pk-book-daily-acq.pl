@@ -3,11 +3,12 @@
 # pk-book-daily-acq.pl - codzienne przetwarzanie zrzutu książek z Połączonych
 # Katalogów (data.bn.org.pl) dla działów gromadzenia.
 #
-# Kroki 1-3 i budowanie rekordu dla Koha (krok 4, bez ładowania):
+# Kroki 1-3 i budowanie rekordu dla Koha (ładowanie: koha/zaladuj.pl,
+# codzienna aktualizacja: koha/aktualizuj.pl):
 #   1. odsianie rekordów o błędnej strukturze (w tym etykiety nietrzycyfrowe),
 #   2. porównanie z poprzednim przebiegiem (nowe, usunięte, zmienione),
 #   3. ustalenie instytucji posiadających egzemplarze (pola 852),
-#   4. rekord dla Koha: bez 852, z polami 976 i 979.
+#   4. rekord dla Koha: bez 852, z polami 975, 976 i 979.
 #
 # Plik jest dzielony na zakresy bajtów, każdy czyta osobny proces. Wszystkie
 # dane rekordu są traktowane jako bajty: kody i identyfikatory są w ASCII,
@@ -22,6 +23,7 @@ use File::Basename qw( dirname );
 use File::Path     qw( make_path remove_tree );
 use Getopt::Long;
 use HTTP::Tiny;
+use JSON::PP;
 use POSIX       qw( strftime );
 use Time::HiRes qw( time );
 
@@ -30,6 +32,7 @@ our $WYNIKI = "$KORZEN/wyniki";
 our $DANE   = "$KORZEN/dane";
 our $URL    = 'https://data.bn.org.pl/db/networks/bibs-ksiazka.marc';
 our $ZRZUT  = 'bibs-ksiazka.marc';
+our $API    = 'https://data.bn.org.pl/api/networks/bibs.json';
 
 # Strefa sieciowa Almy: jest w prawie każdym rekordzie, ale nie jest
 # posiadaczem
@@ -312,6 +315,59 @@ sub suma_koha ( $lider, $pola ) {
 # Kody instytucji z pól 976, rozdzielone "|"
 sub instytucje_976 ($pola) {
     return join '|', map { $_->[1] =~ /\x1Fa([^\x1F]*)/ ? $1 : () } grep { $_->[0] eq '976' } @$pola;
+}
+
+# Wstawia pole przed pierwsze pole o większej etykiecie; zwraca nową listę
+sub wstaw_pole ( $pola, $tag, $tresc ) {
+    my @w = @$pola;
+    my $i = 0;
+    $i++ while $i < @w && $w[$i][0] le $tag;
+    splice @w, $i, 0, [ $tag, $tresc ];
+    return \@w;
+}
+
+# Stany rekordu, którego nie ma w pliku (977$a)
+our $USUNIETY  = 'usunięty w BN';
+our $POZA_PLIK = 'poza plikiem książek';
+
+# Stan rekordu z odpowiedzi API BN (bibs.json) na dwa zapytania o ten sam
+# identyfikator: z deleted=true (zwraca tylko rekordy usunięte) i bez niego
+# (tylko istniejące). Zwraca $USUNIETY, $POZA_PLIK albo undef, gdy API nie
+# zna rekordu albo odpowiedź jest niezrozumiała.
+sub stan_z_api ( $id, $usuniete, $istniejace ) {
+    my ($nr) = $id =~ /\Ab0*([0-9]+)\z/ or return undef;
+    my $jest = sub ( $json, $usuniety ) {
+        my $d = eval { JSON::PP::decode_json($json) };
+        return 0 unless ref $d eq 'HASH' && ref $d->{bibs} eq 'ARRAY';
+        return scalar grep {
+            ref $_ eq 'HASH'
+              && ( $_->{id} // '' ) eq $nr
+              && !!$_->{deleted} == !!$usuniety
+        } @{ $d->{bibs} };
+    };
+    return $USUNIETY  if defined $usuniete   && $jest->( $usuniete,   1 );
+    return $POZA_PLIK if defined $istniejace && $jest->( $istniejace, 0 );
+    return undef;
+}
+
+# Pyta API BN o rekord; zwraca stan jak stan_z_api albo undef (także przy
+# błędzie sieci: rekord zostanie sprawdzony przy następnym przebiegu)
+sub stan_w_bn ( $id, $http = HTTP::Tiny->new( timeout => 60 ) ) {
+    my %odp;
+    for my $usuniete ( 1, 0 ) {
+        my $url = "$API?id=$id&limit=1" . ( $usuniete ? '&deleted=true' : '' );
+        my $o;
+        for my $proba ( 1 .. 3 ) {
+            $o = $http->get($url);
+            last if $o->{success};
+            sleep 2 * $proba;
+        }
+        return undef unless $o->{success};
+        $odp{$usuniete} = $o->{content};
+        my $stan = stan_z_api( $id, $odp{1}, $odp{0} );
+        return $stan if defined $stan;
+    }
+    return undef;
 }
 
 # Surowy rekord PK -> ( rekord ISO 2709 dla Koha, [ nieznane przyrostki ] )

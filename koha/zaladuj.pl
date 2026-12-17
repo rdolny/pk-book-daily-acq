@@ -16,7 +16,6 @@ use v5.36;
 use FindBin;
 use Getopt::Long;
 use File::Temp  qw( tempdir );
-use POSIX       qw( strftime );
 use Time::HiRes qw( time );
 
 use C4::Context;
@@ -25,7 +24,7 @@ use Koha::Database;
 use MARC::Record;
 
 require "$FindBin::RealBin/../pk-book-daily-acq.pl";
-our ( $DANE, $WYNIKI, $ZRZUT, $SIEC );
+require "$FindBin::RealBin/wspolne.pl";
 
 my $UZYCIE = <<'EOF';
 Użycie: perl koha/zaladuj.pl [opcje]   (przez koha-shell)
@@ -48,60 +47,21 @@ die "--procesy i --partia muszą być dodatnie\n" if $o{procesy} < 1 || $o{parti
 $| = 1;    # postęp od razu w dzienniku, także przez potok do tee
 
 my $start = time;
-sub pisz ($t) { say strftime( '%H:%M:%S ', localtime ), $t }
 
 # --- dane wejściowe ---------------------------------------------------------
 
-my $data = $o{data} // do {
-    my @k = sort map { m{/([0-9]{4}-[0-9]{2}-[0-9]{2})/\.kompletny\z} ? $1 : () }
-      glob "$WYNIKI/*/.kompletny";
-    $k[-1] or die "Brak kompletnego przebiegu w $WYNIKI\n";
-};
-die "Zła data: $data\n" unless $data =~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/;
-
-my $plik = "$DANE/$data/$ZRZUT";
-$plik .= '.zst' if !-e $plik && -e "$plik.zst";
-die "Brak zrzutu $DANE/$data/$ZRZUT(.zst)\n" unless -e $plik;
-
+our $WYNIKI;
+my $data = data_przebiegu( $o{data} );
+my $plik = plik_zrzutu($data);
 my $mapa = wczytaj_mape("$WYNIKI/$data/instytucje.tsv");
-
-sub wczytaj_mape ($p) {
-    open my $f, '<', $p or die "$p: $!\n";
-    my $n = <$f>;
-    die "$p: nieoczekiwany nagłówek\n" unless $n =~ /^przyrostek\tinstytucja\t/;
-    my %m;
-    while (<$f>) {
-        chomp;
-        my ( $s, $i ) = split /\t/;
-        $m{$s} = $i if $s =~ /\A[0-9]{4}\z/;
-    }
-    die "$p: pusta mapa instytucji\n" unless %m;
-    return \%m;
-}
 
 # --- kontrola Koha ----------------------------------------------------------
 
 my $dbh = C4::Context->dbh;
 
-sub preferencja ($n) { C4::Context->preference($n) // '' }
-
-my @bledy;
-push @bledy, 'marcflavour nie jest MARC21' if preferencja('marcflavour') ne 'MARC21';
-push @bledy, 'CataloguingLog jest włączone (każdy rekord trafiłby do action_logs)'
-  if preferencja('CataloguingLog');
-push @bledy, 'OAI-PMH:AutoUpdateSets jest włączone' if preferencja('OAI-PMH:AutoUpdateSets');
-
-my ($pola_fw) = $dbh->selectrow_array(
-    q{SELECT COUNT(*) FROM marc_tag_structure
-       WHERE frameworkcode = '' AND tagfield IN ('975','976','977','978','979')}
-);
-push @bledy, 'domyślny framework nie ma pól 975-979 (koha/framework.sql)' if $pola_fw != 5;
-
-my %av = map { $_->[0] => 1 } @{
-    $dbh->selectall_arrayref(
-        q{SELECT authorised_value FROM authorised_values WHERE category = 'PK_INST'})
-};
-my @brak_av = sort grep { $_ ne $SIEC && !$av{$_} } keys %{ { map { $_ => 1 } values %$mapa } };
+my @bledy = bledy_koha($dbh);
+my %av      = kody_pk_inst($dbh);
+my @brak_av = grep { !$av{$_} } instytucje_mapy($mapa);
 push @bledy, 'brak w PK_INST: ' . join( ' ', @brak_av ) . ' (koha/pk-inst.pl)' if @brak_av;
 
 die "Koha nie jest gotowa do ładowania:\n" . join( '', map { "  - $_\n" } @bledy ) if @bledy;
@@ -116,6 +76,7 @@ CREATE TABLE pk_stan (
   instytucje   text        NOT NULL COMMENT 'kody z 976, rozdzielone |',
   stan         varchar(40) DEFAULT NULL COMMENT '977$a; NULL: rekord jest w pliku',
   przebieg     date        NOT NULL COMMENT 'data zrzutu, z którego pochodzi stan',
+  dodano       date        DEFAULT NULL COMMENT '978$a; NULL: rekord z pierwszego załadowania',
   PRIMARY KEY (bn_id),
   UNIQUE KEY pk_stan_biblionumber (biblionumber),
   CONSTRAINT pk_stan_biblio_fk FOREIGN KEY (biblionumber)
@@ -157,27 +118,7 @@ pisz("Wznowienie: $w_stan rekordów już w Koha zostanie pominiętych") if $w_st
 # Wspólny proces czytający blokował się na zapełnionym potoku procesu, który
 # akurat zapisywał partię, a pozostałe czekały bezczynnie.
 
-use POSIX qw( WNOHANG );
-
 my $tmp = tempdir( CLEANUP => 1 );
-my %dzieci;
-for my $nr ( 1 .. $o{procesy} ) {
-    my $pid = fork // die "fork: $!\n";
-    if ( !$pid ) {
-        my $kod = eval { laduj($nr); 0 } // do { print STDERR "[$nr] PRZERWANY: $@"; 1 };
-        STDOUT->flush;
-        STDERR->flush;
-        POSIX::_exit($kod);
-    }
-    $dzieci{$pid} = $nr;
-}
-
-sub zapisz_licznik ( $plik, $ile ) {
-    open my $f, '>', "$plik.tmp" or die "$plik.tmp: $!\n";
-    print {$f} map { "$_\t$ile->{$_}\n" } sort keys %$ile;
-    close $f or die "$plik.tmp: $!\n";
-    rename "$plik.tmp", $plik or die "$plik: $!\n";
-}
 
 sub laduj ($nr) {
     my $schema = Koha::Database->schema;
@@ -228,13 +169,10 @@ sub laduj ($nr) {
             }
         }
         @partia = ();
-        zapisz_licznik( "$tmp/$nr", \%ile );
+        zapisz_licznik( "$tmp/licznik.$nr", \%ile );
     };
 
-    my ( $we, $zstd );
-    if ( $plik =~ /\.zst\z/ ) { $zstd = open $we, '-|', 'zstd', '-dcq', $plik or die "zstd: $!\n" }
-    else                      { open $we, '<', $plik or die "$plik: $!\n" }
-    binmode $we;
+    my ( $we, $zstd ) = otworz_zrzut($plik);
 
     my $n = -1;
     local $/ = "\x1D";
@@ -267,7 +205,7 @@ sub laduj ($nr) {
         $zapisz->() if @partia >= $o{partia};
     }
     $zapisz->();
-    zapisz_licznik( "$tmp/$nr", \%ile );
+    zapisz_licznik( "$tmp/licznik.$nr", \%ile );
 
     # Przy limicie zstd nie doszedł do końca: zatrzymanie, zanim zgłosi zerwany potok
     kill 'TERM', $zstd if $o{limit} && $zstd;
@@ -276,34 +214,18 @@ sub laduj ($nr) {
 
 # --- oczekiwanie i postęp ---------------------------------------------------
 
-sub liczniki () {
-    my %s;
-    for my $nr ( 1 .. $o{procesy} ) {
-        open my $f, '<', "$tmp/$nr" or next;
-        while (<$f>) { chomp; my ( $k, $v ) = split /\t/; $s{$k} += $v }
-    }
-    return \%s;
-}
-
-my ( $porazka, $ostatnio ) = ( 0, time );
-while (%dzieci) {
-    my $pid = waitpid -1, WNOHANG;
-    if ( $pid > 0 ) {
-        if ($?) { $porazka = 1; pisz("Proces $dzieci{$pid} zakończył się błędem ($?)") }
-        delete $dzieci{$pid};
-        next;
-    }
-    sleep 1;
-    if ( time - $ostatnio >= 60 ) {
-        $ostatnio = time;
-        my $s = liczniki();
+my $porazka = uruchom_procesy(
+    $o{procesy},
+    \&laduj,
+    sub {
+        my $s = liczniki( $tmp, $o{procesy} );
         pisz( sprintf 'postęp: przeczytane %d, %s %d (%.0f rek./s)',
             $s->{przeczytane} // 0, $o{proba} ? 'gotowe' : 'dodane', $s->{dodane} // 0,
             ( $s->{dodane} // 0 ) / ( time - $start ) );
     }
-}
+);
 
-my $suma = liczniki();
+my $suma = liczniki( $tmp, $o{procesy} );
 my $czas = time - $start;
 pisz(
     sprintf 'Koniec: przeczytane %d, ' . ( $o{proba} ? 'gotowe do dodania' : 'dodane' )
