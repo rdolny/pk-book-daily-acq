@@ -254,8 +254,8 @@ sub laduj ( $nr, $we ) {
 
 # --- czytanie zrzutu --------------------------------------------------------
 
-my $we;
-if ( $plik =~ /\.zst\z/ ) { open $we, '-|', 'zstd', '-dcq', $plik or die "zstd: $!\n" }
+my ( $we, $zstd );
+if ( $plik =~ /\.zst\z/ ) { $zstd = open $we, '-|', 'zstd', '-dcq', $plik or die "zstd: $!\n" }
 else                      { open $we, '<', $plik or die "$plik: $!\n" }
 binmode $we;
 
@@ -274,7 +274,9 @@ my ( $n, $ostatnio ) = ( 0, time );
     }
 }
 close $_->{pisz} for @dzieci;
-close $we if !$o{limit};    # przy limicie zstd kończy się sygnałem PIPE
+# Przy limicie zstd nie doszedł do końca: zatrzymanie, zanim zgłosi zerwany potok
+kill 'TERM', $zstd if $o{limit} && $zstd;
+close $we;
 
 my $porazka = 0;
 for my $d (@dzieci) {
