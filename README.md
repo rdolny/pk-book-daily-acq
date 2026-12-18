@@ -12,9 +12,9 @@ Projekt jest w przygotowaniu.
 4. **Dodanie nowych rekordów do Koha**: bez pól 852, za to z polami 976, 978 i 979 (zob. [Ustalenia dla Koha](#ustalenia-dla-koha)).
 5. **Aktualizacja rekordów w Koha**: posiadacze (976), stan (977) i zmiany opisu. Posiadacze są zapisani w opisie, więc wszystko to zmiany rekordu bibliograficznego; egzemplarzy w Koha nie ma.
 
-Plik jest przetwarzany równolegle, przez tyle procesów, ile jest procesorów. Skrypt będzie uruchamiany codziennie z crona.
+Plik jest przetwarzany równolegle, przez tyle procesów, ile jest procesorów. Całość uruchamia codziennie cron (zob. [Codzienny przebieg z crona](#codzienny-przebieg-z-crona)).
 
-Kroki 1–3 wykonuje `pk-book-daily-acq.pl` (wyniki w plikach TSV; krok 2 porównuje z ostatnim kompletnym przebiegiem). Kroki 4–5 w Koha wykonuje `koha/aktualizuj.pl`, który porównuje zrzut ze stanem zapisanym w Koha (zob. [Codzienna aktualizacja](#codzienna-aktualizacja)). Katalog zasila na początku jednorazowo `koha/zaladuj.pl` (zob. [Pierwsze załadowanie](#pierwsze-załadowanie)).
+`pk-book-daily-acq.pl` pobiera zrzut, odsiewa błędne rekordy (krok 1) i ustala z pól 852 mapę przyrostek → instytucja (krok 3, `instytucje.tsv`). Kroki 2, 4 i 5 wykonuje `koha/aktualizuj.pl`: porównuje zrzut ze stanem zapisanym w Koha (`pk_stan`) i zapisuje zmiany (zob. [Codzienna aktualizacja](#codzienna-aktualizacja)). Katalog zasila na początku jednorazowo `koha/zaladuj.pl` (zob. [Pierwsze załadowanie](#pierwsze-załadowanie)).
 
 ## Uruchamianie
 
@@ -32,31 +32,28 @@ prove t/                               # testy
 | `--local` | zrzut z `dane/RRRR-MM-DD/` (także spakowany `.zst`) zamiast pobierania |
 | `--data RRRR-MM-DD` | data zrzutu i przebiegu (domyślnie dzisiaj) |
 | `--plik ŚCIEŻKA` | gotowy plik ISO 2709 (nie jest pakowany ani usuwany) |
-| `--limit N` | najwyżej N rekordów; próba bez porównania z poprzednim przebiegiem |
+| `--limit N` | najwyżej N rekordów; próba, wyniki w `RRRR-MM-DD-proba` (bez `.kompletny`) |
 | `--procesy N` | liczba procesów (domyślnie: liczba rdzeni) |
 | `--trzymaj N` | z ilu ostatnich dni zostają zrzuty i wyniki (2; 0: bez usuwania) |
 
-Pełny przebieg (4,26 mln rekordów, 8 procesów) trwa około 3 minut, a pobranie zrzutu około 15 minut. Zrzut jest pobierany do `dane/RRRR-MM-DD/`, a po przetworzeniu pakowany przez `zstd`. Wyniki są w `wyniki/RRRR-MM-DD/`. Zrzuty i wyniki starsze niż 2 dni są usuwane. Pliki TSV są potrzebne, dopóki krok 2 porównuje z poprzednim przebiegiem, a nie z Koha. Nie można uruchomić dwóch przebiegów naraz (blokada `wyniki/.lock`).
+Pełny przebieg (4,26 mln rekordów, 8 procesów) trwa około 2,5 minuty, a pobranie zrzutu od 4 do 15 minut. Zrzut jest pobierany do `dane/RRRR-MM-DD/`, a po przetworzeniu pakowany przez `zstd`. Wyniki są w `wyniki/RRRR-MM-DD/`. Zrzuty i wyniki starsze niż 2 dni (licząc od dziś) są usuwane; poprzedni zrzut jest potrzebny `koha/aktualizuj.pl` do wykrywania scaleń. Nie można uruchomić dwóch przebiegów naraz (blokada `wyniki/.lock`).
 
 Wymagania: Perl 5.36 lub nowszy, `IO::Socket::SSL` (pobieranie przez HTTPS), GNU `sort` i `zstd`.
 
 ### Pliki wynikowe
 
-Wszystkie pliki TSV są bez nagłówka (poza `instytucje.tsv`) i posortowane bajtowo po identyfikatorze (001).
+Pliki TSV są bez nagłówka (poza `instytucje.tsv`) i posortowane bajtowo po identyfikatorze (001).
 
 | Plik | Zawartość |
 |---|---|
-| `rekordy.tsv` | poprawne rekordy: id, 005, instytucje z egzemplarzami (`\|`), instytucja:biblioteka (`\|`) |
+| `instytucje.tsv` | przyrostek, instytucja, rekordy w katalogu instytucji, rekordy z egzemplarzami, egzemplarze; czyta go `koha/aktualizuj.pl` |
 | `odrzucone.tsv` | krok 1: id, przyczyna, szczegóły (niewidoczne znaki jako `<0A>`) |
-| `instytucje.tsv` | przyrostek, instytucja, rekordy w katalogu instytucji, rekordy z egzemplarzami, egzemplarze |
 | `egzemplarze-bez-8.tsv` | pełne 852 bez `$8`: id, biblioteka |
-| `duplikaty.tsv` | powtórzone 001 (zostaje pierwszy rekord) |
-| `nowe.tsv`, `usuniete.tsv` | krok 2: wiersze z `rekordy.tsv` dzisiejszego lub poprzedniego przebiegu |
-| `zmienione-005.tsv` | id, poprzednie 005, nowe 005 |
-| `zmienieni-posiadacze.tsv` | id, instytucje dodane, instytucje usunięte |
-| `przebieg.log` | komunikaty przebiegu |
+| `duplikaty.tsv` | powtórzone 001 |
+| `przebieg.log` | komunikaty przebiegu: liczby rekordów, odrzuconych, bez posiadaczy, powtórzonych 001, ostrzeżenia o przyrostkach |
+| `.kompletny` | znacznik pełnego przebiegu; bez niego `koha/aktualizuj.pl` nie ruszy |
 
-Instytucja nieznana z krótkich 852 jest zapisywana jako `?PPPP` (przyrostek).
+Do 18.12.2026 skrypt zapisywał też `rekordy.tsv` (690 MB dziennie) i porównanie z poprzednim przebiegiem (`nowe.tsv`, `usuniete.tsv`, `zmienione-005.tsv`, `zmienieni-posiadacze.tsv`). Porównanie robi teraz `koha/aktualizuj.pl` względem `pk_stan`.
 
 ## Dane
 
@@ -170,7 +167,7 @@ Instytucja o przyrostku `$8`, którego nie ma w mapie przyrostków z całego pli
 
 Pole 942$c (typ egzemplarza Koha) nie jest wypełniane. Rekordy nie mają egzemplarzy, więc 942$c nie wpływa na nic poza fasetą typu, a ta przy samych książkach nic nie daje. Typ dokumentu w widoku rekordu Koha wylicza z lidera (pozycje 06–07) w arkuszach XSLT (`MARC21slim2intranetDetail.xsl`, `MARC21slim2OPACDetail.xsl` i pliki *Results*), a Elasticsearch indeksuje lider/06 jako `rtype` i lider/07 jako `bib-level`. W próbce zrzutu 99,8% rekordów ma w liderze `am`.
 
-Sprawdzenie na 300 tys. rekordów z 16.12.2026: wszystkie dają się wczytać przez `MARC::Record` bez ostrzeżeń, zbiór 976 zgadza się z kolumną instytucji w `rekordy.tsv`, rekordy są o 30% mniejsze, 979 brakuje w 0,1%.
+Sprawdzenie na 300 tys. rekordów z 16.12.2026: wszystkie dają się wczytać przez `MARC::Record` bez ostrzeżeń, zbiór 976 zgadza się z instytucjami z egzemplarzami wyliczonymi w kroku 3, rekordy są o 30% mniejsze, 979 brakuje w 0,1%.
 
 ## Konfiguracja Koha
 

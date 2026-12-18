@@ -117,7 +117,7 @@ sub przyczyna ($r) { my ( undef, $p ) = rozbierz($r); $p }
     is( $mapa->{7909}, '48OMNIS_LIR', 'przyrostek -> najczęstsza instytucja' );
     is( scalar @$spory, 1, 'spór zgłoszony' );
 
-    my ( $inst, $bib ) = posiadacze( odkoduj_egz( zakoduj_egz($e) ),
+    my ( $inst, $bib ) = posiadacze( { map { $_ => [ sort keys %{ $e->{$_} } ] } keys %$e },
         { %$mapa, 5066 => '48OMNIS_NLOP' } );
     is( $inst, '48OMNIS_NLOP|48OMNIS_UJA', 'instytucje' );
     is( $bib, '48OMNIS_NLOP:BN_PL|48OMNIS_UJA:BJ|48OMNIS_UJA:BWF', 'biblioteki' );
@@ -236,47 +236,29 @@ my @dzien1 = (
 );
 %opcje = ( procesy => 3, limit => 0 );
 make_path("$WYNIKI/2026-12-15");
-przetworz( plik( 'd1.marc', @dzien1 ), "$WYNIKI/2026-12-15", '2026-12-15' );
+my $l1 = przetworz( plik( 'd1.marc', @dzien1 ), "$WYNIKI/2026-12-15", '2026-12-15' );
 
-{
-    my $r = { map { $_->[0] => $_ } @{ tsv_plik("$WYNIKI/2026-12-15/rekordy.tsv") } };
-    is( scalar keys %$r, 45, 'wszystkie poprawne rekordy, bez powtórzeń' );
-    is( $r->{b0000000000010}[2], '48OMNIS_UJA', 'z powtórzonych zostaje pierwszy' );
-    is( $r->{b0000000000011}[2], '', 'krótkie pole bez egz. to nie posiadacz' );
-    is( $r->{b0000000000012}[2], '48OMNIS_LIR',
-        'egzemplarz LIR przypisany przez przyrostek z innego rekordu' );
-    is( $r->{b0000000000012}[3], '48OMNIS_LIR:LIR_1_1', 'biblioteka LIR' );
-    is( $r->{b0000000000010}[1], '20261216101010.0', 'data z 005' );
-    my $odrz = tsv_plik("$WYNIKI/2026-12-15/odrzucone.tsv");
-    is_deeply( [ map { $_->[0] } @$odrz ], ['b0000000000014'], 'odrzucony rekord' );
-    is_deeply( tsv_plik("$WYNIKI/2026-12-15/duplikaty.tsv"), [ ['b0000000000010'] ],
-        'duplikat zapisany' );
-    ok( -e "$WYNIKI/2026-12-15/.kompletny", 'przebieg kompletny' );
+sub instytucje_tsv ($k) {
+    my ( undef, @w ) = @{ tsv_plik("$k/instytucje.tsv") };
+    return { map { $_->[0] => $_ } @w };
 }
 
-my @dzien2 = (
-    ksiazka( 'b0000000000010', $UJ_K, $UJ_E, $BN_K, $BN_E ),  # nowy posiadacz
-    ksiazka( 'b0000000000012', $LIR_K, $LIR_E ),
-    ksiazka( 'b0000000000013', $LIR_K2, $BN_K, $BN_E ) =~ s/20261216101010/20261217090000/r,
-    ksiazka( 'b0000000000015' ),                              # stracił posiadacza
-    ksiazka( 'b0000000000020', $UJ_K, $UJ_E ),                # nowy
-    ( map { ksiazka( sprintf( 'b00000000001%02d', $_ ), $BN_K, $BN_E ) } 0 .. 39 ),
-);
-make_path("$WYNIKI/2026-12-16");
-przetworz( plik( 'd2.marc', @dzien2 ), "$WYNIKI/2026-12-16", '2026-12-16' );
-
 {
-    my $k = "$WYNIKI/2026-12-16";
-    is_deeply( [ map { $_->[0] } @{ tsv_plik("$k/nowe.tsv") } ], ['b0000000000020'], 'nowe' );
-    is_deeply( [ map { $_->[0] } @{ tsv_plik("$k/usuniete.tsv") } ], ['b0000000000011'],
-        'usunięte' );
-    is_deeply( tsv_plik("$k/zmienione-005.tsv"),
-        [ [ 'b0000000000013', '20261216101010.0', '20261217090000.0' ] ], 'zmienione 005' );
-    is_deeply(
-        tsv_plik("$k/zmienieni-posiadacze.tsv"),
-        [ [ 'b0000000000010', '48OMNIS_NLOP', '' ], [ 'b0000000000015', '', '48OMNIS_UJA' ] ],
-        'zmienieni posiadacze: dodani, usunięci'
-    );
+    my $k = "$WYNIKI/2026-12-15";
+    is( $l1->{wszystkie}, 47, 'przeczytane rekordy' );
+    is( $l1->{poprawne},  46, 'poprawne' );
+    is( $l1->{rozne},     45, 'różne 001' );
+    is( $l1->{powtorzone}, 1, 'powtórzone 001' );
+    is( $l1->{bez_posiadaczy}, 1, 'krótkie pole bez egz. to nie posiadacz' );
+    my $odrz = tsv_plik("$k/odrzucone.tsv");
+    is_deeply( [ map { $_->[0] } @$odrz ], ['b0000000000014'], 'odrzucony rekord' );
+    is_deeply( tsv_plik("$k/duplikaty.tsv"), [ ['b0000000000010'] ], 'duplikat zapisany' );
+    my $inst = instytucje_tsv($k);
+    is( $inst->{7909}[1], '48OMNIS_LIR', 'przyrostek egzemplarzy LIR z krótkiego pola innego rekordu' );
+    is( $inst->{7909}[3], 1, 'LIR: rekord z egzemplarzem' );
+    is( $inst->{5066}[4], 42, 'BN: egzemplarze' );
+    ok( -e "$k/.kompletny", 'przebieg kompletny' );
+    ok( !-e "$k/rekordy.tsv", 'bez rekordy.tsv' );
 }
 
 # Podział na zakresy: każda liczba procesów daje ten sam wynik
@@ -284,15 +266,14 @@ for my $p ( 1, 2, 7, 16 ) {
     %opcje = ( procesy => $p, limit => 0 );
     my $k = "$tmp/p$p";
     make_path($k);
-    local $WYNIKI = "$tmp/pusty$p";
-    przetworz( "$tmp/d1.marc", $k, '2026-12-15' );
-    is( scalar @{ tsv_plik("$k/rekordy.tsv") }, 45, "$p procesów: 45 rekordów" );
+    my $l = przetworz( "$tmp/d1.marc", $k, '2026-12-15' );
+    is( "$l->{poprawne} $l->{rozne} $l->{powtorzone} $l->{bez_posiadaczy}", '46 45 1 1', "$p procesów: liczniki" );
+    is_deeply( instytucje_tsv($k), instytucje_tsv("$WYNIKI/2026-12-15"), "$p procesów: instytucje" );
 }
 
 %opcje = ( procesy => 3, limit => 10 );
 make_path("$tmp/limit");
-przetworz( "$tmp/d1.marc", "$tmp/limit", '2026-12-15' );
-is( scalar @{ tsv_plik("$tmp/limit/rekordy.tsv") }, 10, 'limit' );
+is( przetworz( "$tmp/d1.marc", "$tmp/limit", '2026-12-15' )->{wszystkie}, 10, 'limit' );
 ok( !-e "$tmp/limit/.kompletny", 'próba nie jest kompletnym przebiegiem' );
 
 # --- 978 i stan z API BN ----------------------------------------------------

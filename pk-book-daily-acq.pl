@@ -3,12 +3,11 @@
 # pk-book-daily-acq.pl - codzienne przetwarzanie zrzutu książek z Połączonych
 # Katalogów (data.bn.org.pl) dla działów gromadzenia.
 #
-# Kroki 1-3 i budowanie rekordu dla Koha (ładowanie: koha/zaladuj.pl,
-# codzienna aktualizacja: koha/aktualizuj.pl):
-#   1. odsianie rekordów o błędnej strukturze (w tym etykiety nietrzycyfrowe),
-#   2. porównanie z poprzednim przebiegiem (nowe, usunięte, zmienione),
-#   3. ustalenie instytucji posiadających egzemplarze (pola 852),
-#   4. rekord dla Koha: bez 852, z polami 975, 976 i 979.
+# Pobranie zrzutu, odsianie rekordów o błędnej strukturze (krok 1), mapa
+# przyrostek -> instytucja z pól 852 (krok 3, instytucje.tsv) oraz funkcje
+# wspólne ze skryptami w koha/: rekord dla Koha (bez 852, z polami 975, 976
+# i 979), API BN i scalenia. Porównanie ze stanem w Koha i zapis (kroki 2,
+# 4 i 5) robi koha/aktualizuj.pl, pierwsze załadowanie koha/zaladuj.pl.
 #
 # Plik jest dzielony na zakresy bajtów, każdy czyta osobny proces. Wszystkie
 # dane rekordu są traktowane jako bajty: kody i identyfikatory są w ASCII,
@@ -168,17 +167,6 @@ sub pola_852 ($pola) {
 # Znaki, które w plikach wynikowych służą za separatory
 sub czysc ($t) {
     return $t =~ s/[\x00-\x1F|]/ /gr =~ s/^ +| +$//gr;
-}
-
-# Zapis egzemplarzy w pliku pośrednim: przyrostek\x1Fbiblioteka\x1F...,
-# grupy rozdzielone \x1E, wszystko posortowane
-sub zakoduj_egz ($egz) {
-    return join "\x1E",
-      map { join "\x1F", $_, sort keys %{ $egz->{$_} } } sort keys %$egz;
-}
-
-sub odkoduj_egz ($t) {
-    return { map { my ( $s, @b ) = split /\x1F/; ( $s => \@b ) } split /\x1E/, $t };
 }
 
 # Przyrostek -> instytucja: najczęstszy kod z krótkich pól w całym pliku.
@@ -532,11 +520,11 @@ sub limit_procesu ( $n, $procesy ) {
 
 sub analizuj_zakres ( $plik, $wzor, $od, $do, $limit ) {
     my %wy;
-    for my $co (qw( rekordy odrzucone bez8 licz )) {
+    for my $co (qw( idy odrzucone bez8 licz )) {
         open $wy{$co}, '>:raw', sprintf( $wzor, $co ) or die "$co: $!\n";
     }
     my ( %licz, %pary, %egz_suf );
-    $licz{$_} = 0 for qw( wszystkie poprawne odrzucone );
+    $licz{$_} = 0 for qw( wszystkie poprawne odrzucone bez_posiadaczy );
 
     open my $we, '<:raw', $plik or die "$plik: $!\n";
     local $/ = "\x1D";
@@ -576,9 +564,9 @@ sub analizuj_zakres ( $plik, $wzor, $od, $do, $limit ) {
         }
         say { $wy{bez8} } tsv( $id, $_ ) for @$bez;
         $licz{'egzemplarze bez $8'} += @$bez;
+        $licz{bez_posiadaczy}++ unless grep { $_ ne $PRZYROSTEK_SIECI } keys %$egz;
 
-        say { $wy{rekordy} } join "\t", $id, czysc( pole( $pola, '005' ) ),
-          zakoduj_egz($egz);
+        say { $wy{idy} } $id;
     }
 
     my $l = $wy{licz};
@@ -612,34 +600,24 @@ sub sortuj ( $cel, @czesci ) {
     rename "$cel.tmp", $cel or die "$cel: $!\n";
 }
 
-# Plik pośredni (posortowany) -> rekordy.tsv z kodami instytucji.
-# Powtórzone 001 trafiają do duplikaty.tsv; zostaje pierwszy rekord.
-sub zapisz_rekordy ( $posrednie, $cel, $duplikaty, $mapa ) {
-    my %ile = ( rekordy => 0, duplikaty => 0, bez_posiadaczy => 0 );
-    my %nieznane;
-    open my $we, '<:raw', $posrednie or die "$posrednie: $!\n";
-    open my $wy, '>:raw', "$cel.tmp" or die "$cel: $!\n";
-    open my $du, '>:raw', $duplikaty or die "$duplikaty: $!\n";
-    my $ostatni;
-    while ( my $l = <$we> ) {
-        chomp $l;
-        my ( $id, $f005, $egz ) = split /\t/, $l, 3;
+# Posortowane identyfikatory -> duplikaty.tsv (powtórzone 001); zwraca
+# ( liczbę różnych identyfikatorów, liczbę powtórzeń )
+sub zapisz_duplikaty ( $idy, $cel ) {
+    my ( $rozne, $powt, $ostatni ) = ( 0, 0 );
+    open my $we, '<:raw', $idy or die "$idy: $!\n";
+    open my $du, '>:raw', $cel or die "$cel: $!\n";
+    while ( my $id = <$we> ) {
+        chomp $id;
         if ( defined $ostatni && $id eq $ostatni ) {
             say {$du} $id;
-            $ile{duplikaty}++;
+            $powt++;
             next;
         }
         $ostatni = $id;
-        my ( $inst, $bib ) = posiadacze( odkoduj_egz( $egz // '' ), $mapa );
-        $ile{rekordy}++;
-        $ile{bez_posiadaczy}++ if $inst eq '';
-        $nieznane{$1}++ while $inst =~ /\?([0-9]{4})/g;
-        say {$wy} join "\t", $id, $f005, $inst, $bib;
+        $rozne++;
     }
-    close $wy or die "$cel: $!\n";
-    close $du or die "$duplikaty: $!\n";
-    rename "$cel.tmp", $cel or die "$cel: $!\n";
-    return ( \%ile, \%nieznane );
+    close $du or die "$cel: $!\n";
+    return ( $rozne, $powt );
 }
 
 sub zapisz_instytucje ( $cel, $mapa, $pary, $egz_suf ) {
@@ -652,71 +630,6 @@ sub zapisz_instytucje ( $cel, $mapa, $pary, $egz_suf ) {
             $egz_suf->{$s}{rekordy} // 0, $egz_suf->{$s}{egzemplarze} // 0 );
     }
     close $f or die "$cel: $!\n";
-}
-
-# ----------------------------------------------------------------------------
-# Krok 2: porównanie z poprzednim przebiegiem
-#
-# Oba pliki rekordy.tsv są posortowane bajtowo po identyfikatorze i nie mają
-# powtórzeń. Zmiana posiadaczy to zmiana listy instytucji (bez bibliotek).
-# ----------------------------------------------------------------------------
-
-sub porownaj ( $stary, $nowy, $kat ) {
-    my %ile = map { $_ => 0 } qw( nowe usuniete wspolne zmienione_005 zmienieni_posiadacze );
-    open my $s, '<:raw', $stary or die "$stary: $!\n";
-    open my $n, '<:raw', $nowy  or die "$nowy: $!\n";
-    my %wy;
-    for my $co (qw( nowe usuniete zmienione-005 zmienieni-posiadacze )) {
-        open $wy{$co}, '>:raw', "$kat/$co.tsv" or die "$co: $!\n";
-    }
-
-    my $czytaj = sub ($f) {
-        my $l = <$f> // return undef;
-        chomp $l;
-        return [ split /\t/, $l, -1 ];
-    };
-    my $a = $czytaj->($s);
-    my $b = $czytaj->($n);
-    while ( $a || $b ) {
-        my $por = !$a ? 1 : !$b ? -1 : $a->[0] cmp $b->[0];
-        if ( $por < 0 ) {
-            say { $wy{usuniete} } join "\t", @$a;
-            $ile{usuniete}++;
-        }
-        elsif ( $por > 0 ) {
-            say { $wy{nowe} } join "\t", @$b;
-            $ile{nowe}++;
-        }
-        else {
-            $ile{wspolne}++;
-            if ( $a->[1] ne $b->[1] ) {
-                say { $wy{'zmienione-005'} } join "\t", $b->[0], $a->[1], $b->[1];
-                $ile{zmienione_005}++;
-            }
-            if ( $a->[2] ne $b->[2] ) {
-                my %bylo = map { $_ => 1 } split /\|/, $a->[2];
-                my %jest = map { $_ => 1 } split /\|/, $b->[2];
-                say { $wy{'zmienieni-posiadacze'} } join "\t", $b->[0],
-                  join( '|', sort grep { !$bylo{$_} } keys %jest ),
-                  join( '|', sort grep { !$jest{$_} } keys %bylo );
-                $ile{zmienieni_posiadacze}++;
-            }
-        }
-        $a = $czytaj->($s) if $por <= 0;
-        $b = $czytaj->($n) if $por >= 0;
-    }
-    for my $co ( sort keys %wy ) {
-        close $wy{$co} or die "Zapis $co: $!\n";
-    }
-    return \%ile;
-}
-
-# Ostatni kompletny przebieg sprzed dzisiejszego
-sub poprzedni_przebieg ($dzis) {
-    opendir my $d, $WYNIKI or return undef;
-    my @k = sort grep { /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ && $_ lt $dzis
-          && -e "$WYNIKI/$_/.kompletny" } readdir $d;
-    return @k ? "$WYNIKI/$k[-1]" : undef;
 }
 
 # ----------------------------------------------------------------------------
@@ -781,39 +694,27 @@ sub przetworz ( $plik, $kat, $dzis ) {
 
     sortuj( "$kat/odrzucone.tsv", map { "$tmp/odrzucone.$_" } @n );
     sortuj( "$kat/egzemplarze-bez-8.tsv", map { "$tmp/bez8.$_" } @n );
-    sortuj( "$tmp/rekordy", map { "$tmp/rekordy.$_" } @n );
+    sortuj( "$tmp/idy", map { "$tmp/idy.$_" } @n );
 
     my ( $mapa, $spory ) = mapa_instytucji($pary);
     komunikat( 'Instytucje: ' . ( keys %$mapa ) . ' przyrostków' );
     komunikat("  UWAGA: przyrostek z kilkoma instytucjami, $_") for @$spory;
     zapisz_instytucje( "$kat/instytucje.tsv", $mapa, $pary, $egz_suf );
 
-    my ( $ile, $nieznane ) =
-      zapisz_rekordy( "$tmp/rekordy", "$kat/rekordy.tsv", "$kat/duplikaty.tsv",
-        $mapa );
-    komunikat("Zapisane rekordy: $ile->{rekordy}, bez posiadaczy: "
-          . "$ile->{bez_posiadaczy}, powtórzone 001: $ile->{duplikaty}" );
+    my ( $rozne, $powt ) = zapisz_duplikaty( "$tmp/idy", "$kat/duplikaty.tsv" );
+    komunikat("Rekordy z różnym 001: $rozne, powtórzone 001: $powt, "
+          . "bez posiadaczy: $licz->{bez_posiadaczy}" );
     komunikat( 'Egzemplarze bez $8: ' . ( $licz->{'egzemplarze bez $8'} // 0 ) )
       if $licz->{'egzemplarze bez $8'};
-    komunikat("  UWAGA: nieznany przyrostek $_ w $nieznane->{$_} rekordach")
-      for sort keys %$nieznane;
+    komunikat("  UWAGA: nieznany przyrostek $_ w $egz_suf->{$_}{rekordy} rekordach")
+      for sort grep { !exists $mapa->{$_} && $_ ne $PRZYROSTEK_SIECI } keys %$egz_suf;
 
     if ($pelny) {
-        my $poprzedni = poprzedni_przebieg($dzis);
-        if ($poprzedni) {
-            my $p = porownaj( "$poprzedni/rekordy.tsv", "$kat/rekordy.tsv", $kat );
-            komunikat( "Względem $poprzedni: nowe $p->{nowe}, usunięte "
-                  . "$p->{usuniete}, wspólne $p->{wspolne}, w tym zmienione "
-                  . "005: $p->{zmienione_005}, zmienieni posiadacze: "
-                  . $p->{zmienieni_posiadacze} );
-        }
-        else {
-            komunikat('Brak poprzedniego przebiegu: wszystkie rekordy są nowe');
-        }
         open my $f, '>', "$kat/.kompletny" or die ".kompletny: $!\n";
         close $f;
     }
     remove_tree($tmp);
+    return { %$licz, rozne => $rozne, powtorzone => $powt };
 }
 
 # Data RRRR-MM-DD przesunięta o podaną liczbę dni
