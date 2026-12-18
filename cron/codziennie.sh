@@ -27,6 +27,11 @@ DZIENNIKI=$KAT/dzienniki
 LOG=$DZIENNIKI/$DATA.log
 SENDMAIL=${PK_SENDMAIL:-/usr/sbin/sendmail -t -oi}
 
+# Cron startuje w katalogu domowym roota, do którego właściciel projektu
+# i użytkownik instancji Koha nie mają dostępu (remove_tree z File::Path
+# wraca na koniec do katalogu bieżącego i bez dostępu przerywa skrypt)
+cd "$KAT" || exit 1
+
 # Polecenie jako właściciel projektu (root: runuser; inaczej wprost)
 jako_wlasciciel() {
     if [ "$(id -u)" = 0 ]; then runuser -u "$WLASCICIEL" -- "$@"; else "$@"; fi
