@@ -185,7 +185,8 @@ Pliki w katalogu `koha/`:
 | `reset-mapowan.pl` | wczytuje mapowania z pliku wskazanego w `koha-conf.xml` do bazy Koha (uruchamiany przez `koha-shell`) |
 | `zaladuj.pl` | pierwsze załadowanie rekordów (zob. [Pierwsze załadowanie](#pierwsze-załadowanie)) |
 | `aktualizuj.pl` | codzienna aktualizacja (zob. [Codzienna aktualizacja](#codzienna-aktualizacja)) |
-| `wspolne.pl` | części wspólne `zaladuj.pl` i `aktualizuj.pl` |
+| `wspolne.pl` | części wspólne skryptów ładujących |
+| `uzupelnij-scalenia.pl` | jednorazowo: 977$s w rekordach oznaczonych jako usunięte w BN przed wprowadzeniem wykrywania scaleń (`--stary` i `--nowy`: zrzuty sprzed i z dnia oznaczenia; oba muszą być jeszcze w `dane/`) |
 | `sprawdz-fasety.pl` | po załadowaniu: liczba dokumentów w indeksie wobec `biblio` (z listą brakujących), najczęstsze wartości faset, pola 975–979 przykładowych rekordów |
 | `wyczysc-rekordy.sql` | usuwa wszystkie rekordy i `pk_stan` (tylko instancja testowa) |
 

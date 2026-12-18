@@ -78,6 +78,30 @@ sub bledy_koha ($dbh) {
     return @bledy;
 }
 
+# Indeksuje rekordy w Elasticsearch od razu (bez kolejki zadań Koha);
+# błędy wypisuje i zwraca ich liczbę
+sub indeksuj_rekordy ($nry) {
+    return 0 unless @$nry;
+    state $indekser = do {
+        require Koha::SearchEngine::Elasticsearch::Indexer;
+        Koha::SearchEngine::Elasticsearch::Indexer->new( { index => 'biblios' } );
+    };
+    my $odp = eval { $indekser->update_index($nry) };
+    if ( !$odp ) {
+        my $e = ( $@ || 'brak odpowiedzi' ) =~ s/\s+\z//r;
+        say STDERR "BŁĄD INDEKSU (", scalar @$nry, " rekordów: @$nry): $e";
+        return scalar @$nry;
+    }
+    return 0 unless $odp->{errors};
+    my $ile = 0;
+    for my $el ( @{ $odp->{items} } ) {
+        my $b = $el->{index}{error} or next;
+        $ile++;
+        say STDERR "BŁĄD INDEKSU biblionumber $el->{index}{_id}: $b->{type}: $b->{reason}";
+    }
+    return $ile;
+}
+
 # Kody w PK_INST
 sub kody_pk_inst ($dbh) {
     return map { $_->[0] => 1 } @{

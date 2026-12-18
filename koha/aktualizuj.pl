@@ -144,27 +144,10 @@ pisz('Wyszukiwarka nie jest Elasticsearch: indeks trzeba odświeżyć osobno') u
 
 my $tmp = tempdir( CLEANUP => 1 );
 
-# Indeksuje rekordy w Elasticsearch; zwraca liczbę błędów
+# Indeksuje rekordy w Elasticsearch (wspolne.pl); zwraca liczbę błędów
 sub indeksuj ($nry) {
-    return 0 if !$es || $o{proba} || !@$nry;
-    state $indekser = do {
-        require Koha::SearchEngine::Elasticsearch::Indexer;
-        Koha::SearchEngine::Elasticsearch::Indexer->new( { index => 'biblios' } );
-    };
-    my $odp = eval { $indekser->update_index($nry) };
-    if ( !$odp ) {
-        my $e = ( $@ || 'brak odpowiedzi' ) =~ s/\s+\z//r;
-        say STDERR "BŁĄD INDEKSU (", scalar @$nry, " rekordów: @$nry): $e";
-        return scalar @$nry;
-    }
-    return 0 unless $odp->{errors};
-    my $ile = 0;
-    for my $el ( @{ $odp->{items} } ) {
-        my $b = $el->{index}{error} or next;
-        $ile++;
-        say STDERR "BŁĄD INDEKSU biblionumber $el->{index}{_id}: $b->{type}: $b->{reason}";
-    }
-    return $ile;
+    return 0 if !$es || $o{proba};
+    return indeksuj_rekordy($nry);
 }
 
 sub aktualizuj_czesc ($nr) {
