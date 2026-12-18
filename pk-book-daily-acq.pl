@@ -37,6 +37,7 @@ our $API    = 'https://data.bn.org.pl/api/networks/bibs.json';
 # Strefa sieciowa Almy: jest w prawie każdym rekordzie, ale nie jest
 # posiadaczem
 our $SIEC = '48OMNIS_NETWORK';
+our $PRZYROSTEK_SIECI = '5606';
 
 our %opcje = ( procesy => 0, limit => 0 );
 
@@ -368,6 +369,103 @@ sub stan_w_bn ( $id, $http = HTTP::Tiny->new( timeout => 60 ) ) {
         return $stan if defined $stan;
     }
     return undef;
+}
+
+# ----------------------------------------------------------------------------
+# Scalenia (977$s)
+#
+# Rekord usunięty w BN przy scaleniu duplikatów oddaje egzemplarze i rekordy
+# instytucji innemu rekordowi. Identyfikatory z jego pól 852 w poprzednim
+# zrzucie (ID zasobów, MMS ID w instytucjach, kody kreskowe) szuka się
+# w dzisiejszym zrzucie; rekord z największą liczbą wspólnych
+# identyfikatorów to rekord, z którym scalono.
+# ----------------------------------------------------------------------------
+
+# Identyfikatory z pól 852 bez strefy sieciowej: "8:<$8>" (ID zasobu albo
+# MMS ID w instytucji) i "p:<przyrostek>:<$p>" (kod kreskowy w instytucji).
+# Wartości bez zmian, tak jak w surowym rekordzie (sito w scalenia)
+sub identyfikatory_852 ($pola) {
+    my %id;
+    for my $p ( grep { $_->[0] eq '852' } @$pola ) {
+        my ( @s8, @sp );
+        for ( split /\x1F/, $p->[1] ) {
+            next if length($_) < 2;
+            my $k = substr $_, 0, 1;
+            if    ( $k eq '8' ) { push @s8, substr $_, 1 }
+            elsif ( $k eq 'p' ) { push @sp, substr $_, 1 }
+        }
+        my $s8 = $s8[0] // next;
+        next unless $s8 =~ /([0-9]{4})\z/ && $1 ne $PRZYROSTEK_SIECI;
+        my $suf = $1;
+        $id{"8:$s8"} = 1;
+        $id{"p:$suf:$_"} = 1 for grep { length } @sp;
+    }
+    return sort keys %id;
+}
+
+# Czyta zrzut (także .zst) i woła $cb->( surowy rekord ) dla każdego
+sub czytaj_zrzut ( $plik, $cb ) {
+    my $we;
+    if   ( $plik =~ /\.zst\z/ ) { open $we, '-|', 'zstd', '-dcq', $plik or die "zstd: $!\n" }
+    else                        { open $we, '<', $plik or die "$plik: $!\n" }
+    binmode $we;
+    local $/ = "\x1D";
+    while ( my $r = <$we> ) { $cb->($r) }
+    close $we or die "Czytanie $plik nie powiodło się\n";
+}
+
+# Dla identyfikatorów usuniętych rekordów szuka rekordów, z którymi je
+# scalono. $stary: zrzut, w którym usunięte rekordy jeszcze były; $nowy:
+# dzisiejszy. Zwraca { id => [ 001 rekordu albo undef, opis ] }.
+sub scalenia ( $stary, $nowy, $ids ) {
+    my %szukane = map { $_ => 1 } @$ids;
+    my ( %ma, %czyj );
+
+    # Poprzedni zrzut: rozbierane są tylko szukane rekordy
+    czytaj_zrzut(
+        $stary,
+        sub ($r) {
+            my $id = id_awaryjny($r);
+            return unless $szukane{$id};
+            my ($pola) = rozbierz($r);
+            $pola or return;
+            for ( identyfikatory_852($pola) ) { $ma{$id}{$_} = 1; $czyj{$_}{$id} = 1 }
+        }
+    );
+
+    # Dzisiejszy zrzut: sito na surowych $8 i $p, rozbierane tylko trafienia
+    my %sito = map { /\A8:(.*)/ ? ( "8$1" => 1 ) : /\Ap:[0-9]{4}:(.*)/ ? ( "p$1" => 1 ) : () } keys %czyj;
+    my %traf;
+    czytaj_zrzut(
+        $nowy,
+        sub ($r) {
+            my $jest;
+            while ( $r =~ /\x1F([8p][^\x1F\x1E]+)/g ) { if ( $sito{$1} ) { $jest = 1; last } }
+            return unless $jest;
+            my ($pola) = rozbierz($r);
+            $pola or return;
+            my $id = pole( $pola, '001' );
+            for my $i ( identyfikatory_852($pola) ) {
+                $traf{$_}{$id}++ for keys %{ $czyj{$i} // {} };
+            }
+        }
+    );
+
+    my %wynik;
+    for my $id (@$ids) {
+        if ( !$ma{$id} ) { $wynik{$id} = [ undef, 'brak 852 instytucji w poprzednim zrzucie' ]; next }
+        my $k = $traf{$id};
+        if ( !$k ) { $wynik{$id} = [ undef, 'identyfikatorów 852 nie ma w żadnym rekordzie' ]; next }
+        my @c = sort { $k->{$b} <=> $k->{$a} || $a cmp $b } grep { $_ ne $id } keys %$k;
+        if ( !@c ) { $wynik{$id} = [ undef, 'identyfikatory 852 tylko w tym samym rekordzie' ]; next }
+        my $ile = scalar keys %{ $ma{$id} };
+        if ( @c > 1 && $k->{ $c[0] } == $k->{ $c[1] } ) {
+            $wynik{$id} = [ undef, "kilka rekordów z $k->{$c[0]} z $ile identyfikatorów: @c[0, 1]" ];
+            next;
+        }
+        $wynik{$id} = [ $c[0], "$k->{$c[0]} z $ile identyfikatorów 852" . ( @c > 1 ? ', inne rekordy: ' . ( @c - 1 ) : '' ) ];
+    }
+    return \%wynik;
 }
 
 # Surowy rekord PK -> ( rekord ISO 2709 dla Koha, [ nieznane przyrostki ] )

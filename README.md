@@ -307,7 +307,8 @@ Skrypt `koha/aktualizuj.pl` działa jako użytkownik instancji (przez `koha-shel
    - poza tym rekord zostaje bez zmian.
 
    Zapis jak przy pierwszym załadowaniu: partia rekordów i ich wierszy `pk_stan` w jednej transakcji, a po błędzie ponowienie rekord po rekordzie. Po każdej zatwierdzonej partii zmienione rekordy trafiają do indeksu Elasticsearch (bez kolejki zadań Koha).
-3. **Rekordy, których nie ma w pliku** (w `pk_stan` bez 977, a w zrzucie ich nie było; rekordy odrzucone w kroku 1 się nie liczą, bo są w pliku): dla każdego skrypt pyta API BN (`bibs.json?id=…&deleted=true`, a potem bez `deleted`). Rekord dostaje 977 z `$a usunięty w BN` albo `$a poza plikiem książek` i `$d` z datą zrzutu; reszta opisu, w tym 976, zostaje. Gdy API rekordu nie zna albo nie odpowiada, rekord zostaje bez zmian (wpis `NIEZNANY STAN`) i jest sprawdzany przy następnym przebiegu. Scaleń (`977$s`) skrypt jeszcze nie wykrywa.
+3. **Rekordy, których nie ma w pliku** (w `pk_stan` bez 977, a w zrzucie ich nie było; rekordy odrzucone w kroku 1 się nie liczą, bo są w pliku): dla każdego skrypt pyta API BN (`bibs.json?id=…&deleted=true`, a potem bez `deleted`). Rekord dostaje 977 z `$a usunięty w BN` albo `$a poza plikiem książek` i `$d` z datą zrzutu; reszta opisu, w tym 976, zostaje. Gdy API rekordu nie zna albo nie odpowiada, rekord zostaje bez zmian (wpis `NIEZNANY STAN`) i jest sprawdzany przy następnym przebiegu.
+4. **Scalenia** (`977$s`, tylko rekordy usunięte w BN): skrypt bierze identyfikatory z pól 852 rekordu w poprzednim zrzucie (ostatni w `dane/` sprzed dzisiejszego): `$8` (ID zasobów i MMS ID rekordów w instytucjach) i `$p` (kody kreskowe, razem z przyrostkiem instytucji), bez strefy sieciowej. Potem szuka ich w dzisiejszym zrzucie. `$s` dostaje 001 rekordu, który ma najwięcej wspólnych identyfikatorów; przy remisie, bez trafień albo bez poprzedniego zrzutu `$s` zostaje puste. Dziennik podaje przy każdym 977 wynik, np. `scalony z b0000001027730 (8 z 8 identyfikatorów 852)` albo `bez scalenia (brak 852 instytucji w poprzednim zrzucie)`. Na zrzutach z 16 i 17.12.2026: ze 326 rekordów, których zabrakło, 128 ma jednoznacznie wskazany rekord (w żadnym przypadku nie było remisu; tytuły par się zgadzają), 122 nie miało 852 instytucji, a identyfikatorów 76 nie było w żadnym rekordzie (egzemplarze usunięte razem z rekordem). Oba zrzuty czyta się ok. 1,5 min.
 
 Gdy z pliku zniknęło więcej rekordów niż `--maks-znikniete` (domyślnie 5000; między 15 a 16.12.2026 było ich 368), żaden nie dostaje 977, a skrypt kończy się błędem: to zabezpieczenie przed niepełnym zrzutem. Przy `--limit` ten krok jest pomijany.
 
@@ -320,7 +321,7 @@ Ponowne uruchomienie z tym samym zrzutem nic nie psuje: rekordy już zaktualizow
 | `--partia N` | rekordów w jednym zapytaniu i jednej transakcji (domyślnie 500) |
 | `--limit N` | tylko N pierwszych rekordów zrzutu, bez kroku 3 |
 | `--maks-znikniete N` | próg zabezpieczenia (domyślnie 5000) |
-| `--proba` | bez zapisu: liczy nowe, zmienione i zniknięte rekordy i sprawdza, czy `MARC::Record` wczytuje zmienione; API BN jest pytane |
+| `--proba` | bez zapisu: liczy nowe, zmienione i zniknięte rekordy i sprawdza, czy `MARC::Record` wczytuje zmienione; API BN jest pytane, scalenia są ustalane |
 
 Kod wyjścia 1 oznacza błąd (zapis, indeks, proces albo przekroczony próg); szczegóły są w dzienniku w wierszach `BŁĄD` i `UWAGA`.
 

@@ -84,7 +84,7 @@ podsumowanie() {
     if [ "$n977" -gt 0 ]; then
         echo
         echo "Oznaczone 977: $n977 rekordów:"
-        grep '^[0-9:]\{8\} 977 ' "$LOG" | sed 's/^[0-9:]\{8\} 977 //' | sed 's/^[^:]*: //' | sort | uniq -c
+        grep '^[0-9:]\{8\} 977 ' "$LOG" | sed 's/^[0-9:]\{8\} 977 //; s/^[^:]*: //; s/; scalony z .*/, scalony/; s/; bez scalenia .*//' | sort | uniq -c
     fi
 }
 

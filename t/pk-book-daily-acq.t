@@ -317,6 +317,56 @@ ok( !-e "$tmp/limit/.kompletny", 'próba nie jest kompletnym przebiegiem' );
     is( stan_z_api( 'b0000003260768', $ist, undef ), undef, 'API: nieusunięty w odpowiedzi o usunięte' );
 }
 
+# --- scalenia (977$s) -------------------------------------------------------
+
+{
+    my $pola = rozbierz( ksiazka( 'b1', $UJ_K, $UJ_E, $BN_K ) );
+    is_deeply(
+        [ identyfikatory_852($pola) ],
+        [ '8:22728325130005067', '8:991017180653905067', '8:991047259389705066', 'p:5067:1003663743' ],
+        'identyfikatory 852 bez strefy sieciowej'
+    );
+
+    my $zapisz = sub ( $nazwa, @rek ) {
+        my $p = "$tmp/$nazwa";
+        open my $f, '>', $p or die;
+        print {$f} @rek;
+        close $f;
+        return $p;
+    };
+    my $UJ_E3 = '$822728325150005067$j1$bBJ$p1003663745$cBJ_MAG';
+    my $stary = $zapisz->(
+        'scal-stary.marc',
+        ksiazka( 'b0000000000010', $UJ_K, $UJ_E, $UJ_E2 ),          # scalony z b0000000000020 (egzemplarze)
+        ksiazka( 'b0000000000011', $BN_K ),                          # scalony z b0000000000021 (tylko MMS ID)
+        ksiazka('b0000000000012'),                                   # tylko strefa sieciowa
+        ksiazka( 'b0000000000013', $LIR_E ),                         # egzemplarz zniknął
+        ksiazka( 'b0000000000014', $UJ_E3, $BN_E ),                  # remis: b0000000000022 i b0000000000023
+        ksiazka( 'b0000000000020', '$b48OMNIS_UJA$8991000000000005067' ),
+    );
+    my $nowy = $zapisz->(
+        'scal-nowy.marc',
+        ksiazka( 'b0000000000020', $UJ_K, $UJ_E, $UJ_E2 ),
+        ksiazka( 'b0000000000021', $BN_K ),
+        ksiazka( 'b0000000000022', $UJ_E3 ),
+        ksiazka( 'b0000000000023', $BN_E ),
+        ksiazka( 'b0000000000024', $UJ_E ),                          # 1 wspólny z b0000000000010, mniej niż b0000000000020
+    );
+    my $w = scalenia( $stary, $nowy, [qw( b0000000000010 b0000000000011 b0000000000012 b0000000000013 b0000000000014 b0000000000015 )] );
+    is( $w->{b0000000000010}[0], 'b0000000000020', 'scalenie po egzemplarzach: najwięcej wspólnych' );
+    like( $w->{b0000000000010}[1], qr/\A5 z 5 identyfikatorów 852, inne rekordy: 1\z/, 'opis: liczba wspólnych' );
+    is( $w->{b0000000000011}[0], 'b0000000000021', 'scalenie po MMS ID instytucji' );
+    is( $w->{b0000000000012}[0], undef, 'bez 852 instytucji: brak' );
+    like( $w->{b0000000000012}[1], qr/brak 852/, 'opis braku 852' );
+    is( $w->{b0000000000013}[0], undef, 'egzemplarz zniknął: brak' );
+    is( $w->{b0000000000014}[0], undef, 'remis: brak' );
+    like( $w->{b0000000000014}[1], qr/kilka rekordów.*b0000000000022 b0000000000023/, 'opis remisu' );
+    is( $w->{b0000000000015}[0], undef, 'rekordu nie ma w poprzednim zrzucie' );
+
+    system( 'zstd', '-q', '-f', $nowy, '-o', "$nowy.zst" ) == 0 or die 'zstd';
+    is( scalenia( $stary, "$nowy.zst", ['b0000000000010'] )->{b0000000000010}[0], 'b0000000000020', 'zrzut .zst' );
+}
+
 # --- daty i sprzątanie ------------------------------------------------------
 
 is( dni_wczesniej( '2026-03-01', 1 ), '2026-02-28', 'dzień wcześniej' );

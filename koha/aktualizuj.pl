@@ -19,6 +19,8 @@
 #  3. Rekordy z pk_stan bez 977, których nie było w zrzucie, dostają pole
 #     977 ze stanem z API BN. Gdy API stanu nie zna (albo nie odpowiada),
 #     rekord zostaje bez zmian i jest sprawdzany przy następnym przebiegu.
+#     Usunięte w BN dostają w 977$s rekord, z którym je scalono: ten, który
+#     ma dziś najwięcej identyfikatorów z ich 852 w poprzednim zrzucie.
 #
 # Ponowne uruchomienie z tym samym zrzutem niczego nie psuje: rekordy już
 # zaktualizowane mają tę samą sumę.
@@ -331,7 +333,7 @@ pisz(
 
 # --- rekordy, których nie ma w pliku ----------------------------------------
 
-my %zn = ( oznaczone => 0, nieznane => 0, bledy => 0, bledy_indeksu => 0 );
+my %zn = ( oznaczone => 0, nieznane => 0, scalone => 0, bledy => 0, bledy_indeksu => 0 );
 if ( $o{limit} ) {
     pisz('Limit: rekordy, których nie ma w pliku, nie są sprawdzane');
 }
@@ -358,17 +360,39 @@ else {
         $porazka = 1;
     }
     else {
+        # Stan z API BN
+        my %stan;
+        for my $id (@znikniete) {
+            $stan{$id} = stan_w_bn($id);
+            next if defined $stan{$id};
+            $zn{nieznane}++;
+            pisz("NIEZNANY STAN $id: API BN go nie zna albo nie odpowiada; sprawdzony przy następnym przebiegu");
+        }
+
+        # Scalenia (977$s) dla usuniętych w BN: identyfikatory 852
+        # z poprzedniego zrzutu szukane w dzisiejszym
+        my %scal;
+        my @usuniete = grep { ( $stan{$_} // '' ) eq $USUNIETY } @znikniete;
+        if (@usuniete) {
+            my $stary = poprzedni_zrzut($data);
+            if ($stary) {
+                pisz( 'Scalenia: ' . @usuniete . " rekordów usuniętych w BN, poprzedni zrzut $stary" );
+                %scal = %{ scalenia( $stary, $plik, \@usuniete ) };
+            }
+            else {
+                pisz('Scalenia: brak poprzedniego zrzutu w dane/, 977$s nie jest ustalane');
+            }
+        }
+
         my $schema = Koha::Database->schema;
         my $zmien  = $dbh->prepare('UPDATE pk_stan SET stan = ?, przebieg = ? WHERE bn_id = ?');
         my @nry;
-        for my $id (@znikniete) {
-            my $stan = stan_w_bn($id);
-            if ( !defined $stan ) {
-                $zn{nieznane}++;
-                pisz("NIEZNANY STAN $id: API BN go nie zna albo nie odpowiada; sprawdzony przy następnym przebiegu");
-                next;
-            }
-            if ( $o{proba} ) { $zn{oznaczone}++; pisz("977 $id: $stan"); next }
+        for my $id ( grep { defined $stan{$_} } @znikniete ) {
+            my $stan = $stan{$id};
+            my ( $z_kim, $opis ) = @{ $scal{$id} // [] };
+            my $wpis = "977 $id: $stan"
+              . ( defined $z_kim ? "; scalony z $z_kim ($opis)" : defined $opis ? "; bez scalenia ($opis)" : '' );
+            if ( $o{proba} ) { $zn{oznaczone}++; $zn{scalone}++ if defined $z_kim; pisz($wpis); next }
             my $bn = $aktywne{$id};
             my $ok = eval {
                 $schema->txn_begin;
@@ -376,7 +400,13 @@ else {
                 my $rek    = $biblio->metadata->record;
                 $rek->delete_fields( $rek->field('977') );
                 $rek->insert_fields_ordered(
-                    MARC::Field->new( '977', ' ', ' ', a => decode_utf8($stan), d => $data ) );
+                    MARC::Field->new(
+                        '977', ' ', ' ',
+                        a => decode_utf8($stan),
+                        d => $data,
+                        ( defined $z_kim ? ( s => $z_kim ) : () )
+                    )
+                );
                 ModBiblio( $rek, $bn, $biblio->frameworkcode, { skip_record_index => 1, disable_autolink => 1 } )
                   or die "ModBiblio nie zmienił rekordu\n";
                 $zmien->execute( decode_utf8($stan), $data, $id );
@@ -385,8 +415,9 @@ else {
             };
             if ($ok) {
                 $zn{oznaczone}++;
+                $zn{scalone}++ if defined $z_kim;
                 push @nry, $bn;
-                pisz("977 $id: $stan");
+                pisz($wpis);
             }
             else {
                 my $e = $@ =~ s/\s+\z//r;
@@ -401,11 +432,11 @@ else {
 
 my $czas = time - $start;
 pisz(
-    sprintf 'Koniec%s: nowe %d, zmienione %d, wróciły do pliku %d, oznaczone 977 %d, stan nieznany %d, '
-      . 'błędy %d, błędy indeksu %d; %.0f s',
+    sprintf 'Koniec%s: nowe %d, zmienione %d, wróciły do pliku %d, oznaczone 977 %d (w tym scalone %d), '
+      . 'stan nieznany %d, błędy %d, błędy indeksu %d; %.0f s',
     $o{proba} ? ' (PRÓBA, nic nie zapisano)' : '',
     ( map { $s->{$_} // 0 } qw( nowe zmienione wrocily ) ),
-    $zn{oznaczone}, $zn{nieznane},
+    $zn{oznaczone}, $zn{scalone}, $zn{nieznane},
     ( $s->{bledy} // 0 ) + $zn{bledy},
     ( $s->{bledy_indeksu} // 0 ) + $zn{bledy_indeksu},
     $czas

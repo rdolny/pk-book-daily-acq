@@ -30,6 +30,17 @@ sub plik_zrzutu ($data) {
     return $plik;
 }
 
+# Ostatni zrzut w dane/ sprzed podanej daty albo undef
+sub poprzedni_zrzut ($data) {
+    my @d = sort grep { $_ lt $data } map { m{/([0-9]{4}-[0-9]{2}-[0-9]{2})\z} ? $1 : () } glob "$DANE/*";
+    for my $d ( reverse @d ) {
+        my $p = "$DANE/$d/$ZRZUT";
+        return $p       if -e $p;
+        return "$p.zst" if -e "$p.zst";
+    }
+    return undef;
+}
+
 # instytucje.tsv -> { przyrostek => instytucja }
 sub wczytaj_mape ($p) {
     open my $f, '<', $p or die "$p: $!\n";
