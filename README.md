@@ -109,7 +109,7 @@ Rekordy nie są usuwane z Koha. Zostają, żeby w interfejsie bibliotekarza był
 | Pole | Podpola | Kiedy jest |
 |---|---|---|
 | 975 (powtarzalne) | `$a` kod instytucji katalogującej z 040$a: część przed pierwszym ukośnikiem (`KR U/75MCh` → `KR U`, `KR 282` bez zmian), bez skrajnych spacji i powtórzeń, jedno pole na kod; 040 zostaje bez zmian | gdy rekord ma 040$a |
-| 976 (powtarzalne) | `$a` kod instytucji z egzemplarzami (np. `48OMNIS_UJA`), jedno pole na instytucję | gdy rekord ma posiadaczy |
+| 976 (powtarzalne) | `$a` kod instytucji z egzemplarzami (np. `48OMNIS_UJA`), jedno pole na instytucję; `$d` instytucja bez `48` i data nabycia, z podkreśleniami (np. `OMNIS_UJA_2026_12_22`) | gdy rekord ma posiadaczy; `$d` tylko przy nabyciach od wprowadzenia podpola (zob. [Daty nabycia](#daty-nabycia-976d)) |
 | 977 (niepowtarzalne) | `$a` stan: `usunięty w BN` albo `poza plikiem książek`; `$d` data zmiany stanu (RRRR-MM-DD); `$s` 001 rekordu, z którym scalono | tylko gdy rekordu nie ma w pliku; brak pola oznacza rekord aktywny |
 | 978 (niepowtarzalne) | `$a` data dodania rekordu do Koha (RRRR-MM-DD) | w rekordach dodanych po pierwszym załadowaniu |
 | 979 (niepowtarzalne) | `$a` data utworzenia rekordu w BN z 008/00-05, z wiekiem (RRRR-MM-DD) | gdy 008/00-05 to poprawna data |
@@ -120,6 +120,31 @@ Rekordy nie są usuwane z Koha. Zostają, żeby w interfejsie bibliotekarza był
 - Stan „usunięty w BN” albo „poza plikiem książek” ustala zapytanie do API BN.
 - Etykiety 975–979 nie występują w danych PK (w zrzucie z 16.12.2026 z 9XX są tylko 902, 920, 924 i 950) ani w domyślnym frameworku Koha (942, 952, 999).
 - Wszystkie pięć pól trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `975$a` w fasecie `code-institution` (zamiast domyślnego `040ac`), `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty z fasetą (zakresy, sortowanie), `979$a` jako data z fasetą na pełnej dacie i na roku (zob. [Konfiguracja Koha](#konfiguracja-koha)), `977$s` wyszukiwane. Pola nie są widoczne w OPAC.
+
+### Daty nabycia (976$d)
+
+Zrzut nie podaje dat nabycia, więc datą jest dzień zrzutu, w którym instytucja pierwszy raz pojawiła się przy rekordzie. Dat wstecz nie ma: instytucje zapisane przy rekordzie przed wprowadzeniem `$d` (21.12.2026) zostają bez daty.
+
+Szukanie po początku wartości, z `*` na końcu:
+
+| Co | Zapytanie |
+|---|---|
+| nabytki SGH z grudnia 2026 | `pk-nabycie:OMNIS_WSE_2026_12*` |
+| z jednego dnia | `pk-nabycie:OMNIS_WSE_2026_12_22` |
+| z całego roku | `pk-nabycie:OMNIS_WSE_2026*` |
+| z grudnia, bez tych, które ma UJ | `pk-nabycie:OMNIS_WSE_2026_12* AND NOT pk-instytucja:48OMNIS_UJA` |
+
+- Podkreślenia zamiast myślników są konieczne: na myślnikach Elasticsearch dzieli wartość na słowa i miesza daty różnych instytucji tego samego rekordu.
+- Wyników nie da się sortować według daty nabycia w wybranej instytucji; zamiast tego zawęża się je do miesiąca albo dnia.
+- Daty są w `pk_stan.nabycia`, bo zmieniony rekord powstaje od nowa ze zrzutu. Suma kontrolna ich nie obejmuje.
+- W nowym rekordzie datę dostają wszystkie instytucje. Instytucja, która zniknęła z rekordu i wróciła, dostaje nową datę.
+- Nabyciem jest też dar, opracowanie starszych zbiorów i przeniesienie egzemplarzy z innego rekordu przy scaleniu. Gdy do PK dołączy nowa instytucja, datę dostanie cały jej księgozbiór.
+
+Wprowadzenie w działającej instancji (przed najbliższym przebiegiem; bez przebudowy indeksu, bo pola nie ma jeszcze żaden rekord): kroki 3–5 z [Konfiguracji Koha](#konfiguracja-koha) (w kroku 4 tylko dwa pierwsze polecenia), krok 6, a potem:
+
+```
+sudo koha-shell katalog -c "perl $PWD/koha/odswiez-mapowania.pl"
+```
 
 ### Posiadacze w opisie, nie jako egzemplarze
 
@@ -180,6 +205,7 @@ Pliki w katalogu `koha/`:
 | `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979 i zmiana `code-institution` na 975a, w formacie `mappings.yaml` (sekcja `zmiany` zastępuje klucze w polach z pliku domyślnego) |
 | `scal-mapowania.pl` | dokleja `mapowania-pk.yaml` do domyślnego `mappings.yaml` z instalacji Koha |
 | `reset-mapowan.pl` | wczytuje mapowania z pliku wskazanego w `koha-conf.xml` do bazy Koha (uruchamiany przez `koha-shell`) |
+| `odswiez-mapowania.pl` | dodaje do istniejącego indeksu pola, które doszły w mapowaniach, bez przebudowy (po `reset-mapowan.pl`) |
 | `zaladuj.pl` | pierwsze załadowanie rekordów (zob. [Pierwsze załadowanie](#pierwsze-załadowanie)) |
 | `aktualizuj.pl` | codzienna aktualizacja (zob. [Codzienna aktualizacja](#codzienna-aktualizacja)) |
 | `wspolne.pl` | części wspólne skryptów ładujących |
@@ -193,6 +219,7 @@ Pola wyszukiwania (poza `code-institution` tylko w interfejsie bibliotekarza):
 |---|---|---|---|---|
 | `code-institution` (pole Koha, zmienione) | `975$a` | tak, też w OPAC | „code-institution” | tak |
 | `pk-instytucja` | `976$a` | tak | „Instytucja PK”, opisy z `PK_INST` | nie |
+| `pk-nabycie` | `976$d` | tak, z `*` na końcu | nie | nie |
 | `pk-stan` | `977$a` | tak | „Stan w PK” | nie |
 | `pk-data-stanu` | `977$d` | tak | „Data zmiany stanu w PK” | tak |
 | `pk-scalono` | `977$s` | tak | nie | nie |
@@ -262,7 +289,7 @@ Przed startem skrypt sprawdza, czy Koha jest gotowa: MARC21, wyłączone `Catalo
 
 **Wznawianie.** Po przerwaniu (Ctrl-C, awaria) baza wycofuje niezatwierdzone partie, a kolejne uruchomienie z tą samą datą pomija rekordy, które są już w `pk_stan`. Skrypt odmawia wznowienia z innego zrzutu. Ładowanie z `--limit` też można potem dokończyć uruchomieniem bez limitu.
 
-**Tabela `pk_stan`** (zakłada ją skrypt): `bn_id` (001, klucz), `biblionumber` (unikalny, klucz obcy do `biblio` z `ON DELETE CASCADE`), `suma` (MD5 rekordu dla Koha bez 005, bo 005 Koha nadpisuje czasem zapisu; bez 977 i 978), `instytucje` (kody z 976), `stan` (977$a; przy pierwszym załadowaniu pusty), `przebieg` (data zrzutu, z którego pochodzi ostatnia zmiana), `dodano` (978$a; przy pierwszym załadowaniu pusta). Kolumnę `dodano` w tabeli założonej przed jej wprowadzeniem dodaje `koha/aktualizuj.pl`.
+**Tabela `pk_stan`** (zakłada ją skrypt): `bn_id` (001, klucz), `biblionumber` (unikalny, klucz obcy do `biblio` z `ON DELETE CASCADE`), `suma` (MD5 rekordu dla Koha bez 005, bo 005 Koha nadpisuje czasem zapisu; bez 976$d, 977 i 978), `instytucje` (kody z 976), `stan` (977$a; przy pierwszym załadowaniu pusty), `przebieg` (data zrzutu, z którego pochodzi ostatnia zmiana), `dodano` (978$a; przy pierwszym załadowaniu pusta), `nabycia` (daty do 976$d: `kod=RRRR-MM-DD` rozdzielone `|`). Kolumny `dodano` i `nabycia` w tabeli założonej przed ich wprowadzeniem dodaje `koha/aktualizuj.pl`.
 
 Pole 005 z BN nie zachowuje się w Koha: `ModBiblioMarc` wpisuje tam czas zapisu w Koha.
 
@@ -303,6 +330,8 @@ Skrypt `koha/aktualizuj.pl` działa jako użytkownik instancji (przez `koha-shel
    - rekordu nie ma w `pk_stan`: `AddBiblio`, z polem 978 (data zrzutu),
    - suma jest inna albo rekord ma 977 (wrócił do pliku): `ModBiblio` całym nowym rekordem; 978 zostaje (z `pk_stan.dodano`), 977 znika,
    - poza tym rekord zostaje bez zmian.
+
+   Instytucja, której nie było dotąd przy rekordzie, dostaje w 976$d datę zrzutu; wcześniejsze daty zostają. Dziennik podaje liczbę takich nabyć.
 
    Zapis jak przy pierwszym załadowaniu: partia rekordów i ich wierszy `pk_stan` w jednej transakcji, a po błędzie ponowienie rekord po rekordzie. Po każdej zatwierdzonej partii zmienione rekordy trafiają do indeksu Elasticsearch (bez kolejki zadań Koha).
 3. **Rekordy, których nie ma w pliku** (w `pk_stan` bez 977, a w zrzucie ich nie było; rekordy odrzucone w kroku 1 się nie liczą, bo są w pliku): dla każdego skrypt pyta API BN (`bibs.json?id=…&deleted=true`, a potem bez `deleted`). Rekord dostaje 977 z `$a usunięty w BN` albo `$a poza plikiem książek` i `$d` z datą zrzutu; reszta opisu, w tym 976, zostaje. Gdy API rekordu nie zna albo nie odpowiada, rekord zostaje bez zmian (wpis `NIEZNANY STAN`) i jest sprawdzany przy następnym przebiegu.

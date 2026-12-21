@@ -26,6 +26,20 @@ biblios:
       marc_type: marc21
       sort: 0
       suggestible: ''
+  # Instytucja bez "48" i data nabycia w jednym słowie: OMNIS_WSE_2026_12_21.
+  # Szukanie po początku: pk-nabycie:OMNIS_WSE_2026_12*
+  pk-nabycie:
+    label: Nabycie (instytucja i data)
+    type: ''
+    staff_client: 1
+    opac: 0
+    mandatory: ~
+    mappings:
+    - facet: ''
+      marc_field: 976d
+      marc_type: marc21
+      sort: 0
+      suggestible: ''
   pk-stan:
     label: Stan w PK
     type: ''

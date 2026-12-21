@@ -14,6 +14,8 @@
 #     - suma inna albo rekord ma 977 (wrócił do pliku): ModBiblio; 978
 #       zostaje, 977 znika,
 #     - poza tym rekord zostaje bez zmian.
+#     Instytucja, której nie było przy rekordzie, dostaje w 976$d datę
+#     zrzutu; daty zapisane wcześniej (pk_stan.nabycia) zostają.
 #     Zmienione rekordy i ich wiersze pk_stan zapisują się partiami
 #     w jednej transakcji, a po niej trafiają do indeksu Elasticsearch.
 #  3. Rekordy z pk_stan bez 977, których nie było w zrzucie, dostają pole
@@ -112,6 +114,19 @@ if ( !eval { local $dbh->{PrintError} = 0; $dbh->selectrow_array('SELECT dodano 
     }
 }
 
+# Kolumna nabycia (976$d) doszła 21.12.2026, tak samo jak dodano
+my $kol_nabycia = 'nabycia';
+if ( !eval { local $dbh->{PrintError} = 0; $dbh->selectrow_array('SELECT nabycia FROM pk_stan WHERE 1 = 0'); 1 } ) {
+    if ( $o{proba} ) {
+        $kol_nabycia = 'NULL';
+        pisz('pk_stan nie ma kolumny nabycia: doda ją przebieg bez --proba');
+    }
+    else {
+        $dbh->do('ALTER TABLE pk_stan ADD COLUMN nabycia text DEFAULT NULL');
+        pisz('pk_stan: dodana kolumna nabycia (976$d)');
+    }
+}
+
 my $es = preferencja('SearchEngine') eq 'Elasticsearch';
 
 pisz("Zrzut: $plik");
@@ -156,12 +171,12 @@ sub aktualizuj_czesc ($nr) {
     my ( $wstaw, $zmien );    # próba nie zapisuje (i może nie mieć kolumny dodano)
     if ( !$o{proba} ) {
         $wstaw = $dbh->prepare(
-            'INSERT INTO pk_stan (bn_id, biblionumber, suma, instytucje, przebieg, dodano) VALUES (?, ?, ?, ?, ?, ?)');
+            'INSERT INTO pk_stan (bn_id, biblionumber, suma, instytucje, przebieg, dodano, nabycia) VALUES (?, ?, ?, ?, ?, ?, ?)');
         $zmien = $dbh->prepare(
-            'UPDATE pk_stan SET suma = ?, instytucje = ?, stan = NULL, przebieg = ? WHERE bn_id = ?');
+            'UPDATE pk_stan SET suma = ?, instytucje = ?, stan = NULL, przebieg = ?, nabycia = ? WHERE bn_id = ?');
     }
     my %szukaj;    # zapytania o pk_stan według liczby identyfikatorów
-    my %ile = map { $_ => 0 } qw( przeczytane nowe zmienione wrocily bez_zmian odrzucone bledy nieznane bledy_indeksu );
+    my %ile = map { $_ => 0 } qw( przeczytane nowe zmienione wrocily bez_zmian odrzucone bledy nieznane bledy_indeksu nabycia );
     my @partia;
 
     open my $widziane, '>', "$tmp/widziane.$nr" or die "$tmp/widziane.$nr: $!\n";
@@ -173,16 +188,19 @@ sub aktualizuj_czesc ($nr) {
         my $opcje = { skip_record_index => 1, disable_autolink => 1 };
         if ( $p->{biblionumber} ) {
             ModBiblio( $rek, $p->{biblionumber}, '', $opcje ) or die "ModBiblio nie zmienił rekordu\n";
-            $zmien->execute( $p->{suma}, $p->{inst}, $data, $p->{id} );
+            $zmien->execute( $p->{suma}, $p->{inst}, $data, $p->{nabycia}, $p->{id} );
             return $p->{biblionumber};
         }
         my ($bn) = AddBiblio( $rek, '', $opcje );
         die "AddBiblio nie dodał rekordu\n" unless $bn;
-        $wstaw->execute( $p->{id}, $bn, $p->{suma}, $p->{inst}, $data, $data );
+        $wstaw->execute( $p->{id}, $bn, $p->{suma}, $p->{inst}, $data, $data, $p->{nabycia} );
         return $bn;
     };
 
-    my $licz = sub ($p) { $ile{ $p->{biblionumber} ? ( $p->{wrocil} ? 'wrocily' : 'zmienione' ) : 'nowe' }++ };
+    my $licz = sub ($p) {
+        $ile{ $p->{biblionumber} ? ( $p->{wrocil} ? 'wrocily' : 'zmienione' ) : 'nowe' }++;
+        $ile{nabycia} += $p->{ile_nabyc};
+    };
 
     my $zapisz = sub {
         return unless @partia;
@@ -190,7 +208,7 @@ sub aktualizuj_czesc ($nr) {
         # Stan w pk_stan dla całej partii jednym zapytaniem
         my @id = map { $_->{id} } @partia;
         my $sth = $szukaj{ scalar @id } //= $dbh->prepare(
-            "SELECT bn_id, biblionumber, suma, stan, $kol_dodano FROM pk_stan WHERE bn_id IN ("
+            "SELECT bn_id, biblionumber, suma, stan, $kol_dodano, instytucje, $kol_nabycia FROM pk_stan WHERE bn_id IN ("
               . join( ',', ('?') x @id ) . ')' );
         $sth->execute(@id);
         my %w;
@@ -201,12 +219,16 @@ sub aktualizuj_czesc ($nr) {
             my $r = $w{ $p->{id} };
             if ( $r && $r->[2] eq $p->{suma} && !defined $r->[3] ) { $ile{bez_zmian}++; next }
             my $dodano = $r ? $r->[4] : $data;
-            my $pola   = defined $dodano ? wstaw_pole( $p->{pola}, '978', "  \x1Fa$dodano" ) : $p->{pola};
+            my $nab    = nabycia( $r ? @$r[ 5, 6 ] : ( undef, undef ), $p->{inst}, $data );
+            my $pola   = dopisz_976d( $p->{pola}, $nab );
+            $pola = wstaw_pole( $pola, '978', "  \x1Fa$dodano" ) if defined $dodano;
             push @do_zapisu, {
                 %$p,
                 iso          => zloz( $p->{r}, $pola ),
                 biblionumber => $r ? $r->[1] : undef,
                 wrocil       => $r && defined $r->[3],
+                nabycia      => zapis_nabyc($nab),
+                ile_nabyc    => scalar( grep { $_ eq $data } values %$nab ),
             };
         }
         @partia = ();
@@ -313,6 +335,7 @@ pisz(
       . 'odrzucone %d, z nieznanym przyrostkiem %d, błędy %d, błędy indeksu %d',
     map { $s->{$_} // 0 } qw( przeczytane nowe zmienione wrocily bez_zmian odrzucone nieznane bledy bledy_indeksu )
 );
+pisz( 'Nabycia z datą ' . $data . ' (976$d): ' . ( $s->{nabycia} // 0 ) );
 
 # --- rekordy, których nie ma w pliku ----------------------------------------
 

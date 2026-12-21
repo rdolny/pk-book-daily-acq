@@ -306,6 +306,40 @@ sub instytucje_976 ($pola) {
     return join '|', map { $_->[1] =~ /\x1Fa([^\x1F]*)/ ? $1 : () } grep { $_->[0] eq '976' } @$pola;
 }
 
+# Daty nabycia (976$d)
+#
+# Data nabycia to dzień zrzutu, w którym instytucja pojawiła się przy rekordzie.
+# W pk_stan.nabycia: "kod=RRRR-MM-DD" rozdzielone "|", tylko instytucje ze znaną
+# datą. $stare_inst: pk_stan.instytucje, undef dla rekordu, którego nie ma w Koha.
+# Zwraca { kod => data } dla instytucji z $nowe_inst.
+sub nabycia ( $stare_inst, $stare_nab, $nowe_inst, $data ) {
+    my %byla = map { $_ => 1 } split /\|/, $stare_inst // '';
+    my %znana = map { split /=/, $_, 2 } split /\|/, $stare_nab // '';
+    my %nab;
+    for my $kod ( split /\|/, $nowe_inst ) {
+        my $d = $byla{$kod} ? $znana{$kod} : $data;
+        $nab{$kod} = $d if defined $d;
+    }
+    return \%nab;
+}
+
+sub zapis_nabyc ($nab) {
+    return join( '|', map { "$_=$nab->{$_}" } sort keys %$nab ) || undef;
+}
+
+# Dopisuje 976$d: kod bez "48" na początku i data, wszystko z podkreśleniami
+# (48OMNIS_WSE, 2026-12-21 -> OMNIS_WSE_2026_12_21). Myślniki dzieliłyby wartość
+# w Elasticsearch na osobne słowa. Zwraca nową listę pól.
+sub dopisz_976d ( $pola, $nab ) {
+    return [
+        map {
+            my ($kod) = $_->[0] eq '976' ? $_->[1] =~ /\x1Fa([^\x1F]*)/ : ();
+            my $d = defined $kod ? $nab->{$kod} : undef;
+            defined $d ? [ '976', "$_->[1]\x1Fd" . ( "${kod}_$d" =~ s/\A48//r =~ tr/-/_/r ) ] : $_;
+        } @$pola
+    ];
+}
+
 # Wstawia pole przed pierwsze pole o większej etykiecie; zwraca nową listę
 sub wstaw_pole ( $pola, $tag, $tresc ) {
     my @w = @$pola;

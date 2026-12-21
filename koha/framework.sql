@@ -31,6 +31,7 @@ INSERT INTO marc_subfield_structure
 VALUES
     ('', '975', 'a', 'Kod z 040$a przed ukośnikiem',    'Kod z 040$a przed ukośnikiem',    0, 0, 0, 9, NULL,      4, 0),
     ('', '976', 'a', 'Kod instytucji',                  'Kod instytucji',                  0, 0, 0, 9, 'PK_INST', 4, 0),
+    ('', '976', 'd', 'Instytucja i data nabycia (INST_RRRR_MM_DD)', 'Instytucja i data nabycia (INST_RRRR_MM_DD)', 0, 0, 0, 9, NULL, 4, 1),
     ('', '977', 'a', 'Stan',                            'Stan',                            0, 0, 0, 9, NULL,      4, 0),
     ('', '977', 'd', 'Data zmiany stanu (RRRR-MM-DD)',  'Data zmiany stanu (RRRR-MM-DD)',  0, 0, 0, 9, NULL,      4, 1),
     ('', '977', 's', 'Scalono z rekordem (001)',        'Scalono z rekordem (001)',        0, 0, 0, 9, NULL,      4, 2),

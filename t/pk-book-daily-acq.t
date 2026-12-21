@@ -298,6 +298,27 @@ ok( !-e "$tmp/limit/.kompletny", 'próba nie jest kompletnym przebiegiem' );
     is( stan_z_api( 'b0000003260768', $ist, undef ), undef, 'API: nieusunięty w odpowiedzi o usunięte' );
 }
 
+# --- daty nabycia (976$d) ---------------------------------------------------
+
+{
+    my $d = '2026-12-21';
+    is_deeply( nabycia( undef, undef, 'A|B', $d ), { A => $d, B => $d }, 'nowy rekord: wszystkie instytucje z datą' );
+    is_deeply( nabycia( 'A', undef, 'A|B', $d ), { B => $d }, 'instytucja sprzed zapisywania dat zostaje bez daty' );
+    is_deeply( nabycia( 'A|B', 'B=2026-12-20', 'A|B|C', $d ), { B => '2026-12-20', C => $d }, 'znana data zostaje' );
+    is_deeply( nabycia( 'A|B', 'B=2026-12-20', 'A', $d ), {}, 'instytucja, która zniknęła, traci datę' );
+    is_deeply( nabycia( '', undef, 'A', $d ), { A => $d }, 'rekord wcześniej bez posiadaczy' );
+    is_deeply( nabycia( 'A', undef, '', $d ), {}, 'rekord bez posiadaczy' );
+    is( zapis_nabyc( { B => $d, A => '2026-12-20' } ), "A=2026-12-20|B=$d", 'zapis dat' );
+    is( zapis_nabyc( {} ), undef, 'zapis bez dat' );
+
+    my $p = [ [ '001', 'b1' ], [ '976', "  \x1Fa48OMNIS_UJA" ], [ '976', "  \x1Fa48OMNIS_WSE" ], [ '979', 'z' ] ];
+    my $w = dopisz_976d( $p, { '48OMNIS_WSE' => $d } );
+    is( $w->[2][1], "  \x1Fa48OMNIS_WSE\x1FdOMNIS_WSE_2026_12_21", '976$d: bez 48, z podkreśleniami' );
+    is_deeply( [ @$w[ 0, 1, 3 ] ], [ @$p[ 0, 1, 3 ] ], 'pozostałe pola bez zmian' );
+    is( $p->[2][1], "  \x1Fa48OMNIS_WSE", 'lista wejściowa bez zmian' );
+    is( instytucje_976($w), '48OMNIS_UJA|48OMNIS_WSE', 'instytucje z 976 mimo $d' );
+}
+
 # --- scalenia (977$s) -------------------------------------------------------
 
 {

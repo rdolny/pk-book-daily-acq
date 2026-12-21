@@ -77,6 +77,7 @@ CREATE TABLE pk_stan (
   stan         varchar(40) DEFAULT NULL COMMENT '977$a; NULL: rekord jest w pliku',
   przebieg     date        NOT NULL COMMENT 'data zrzutu, z którego pochodzi stan',
   dodano       date        DEFAULT NULL COMMENT '978$a; NULL: rekord z pierwszego załadowania',
+  nabycia      text        DEFAULT NULL COMMENT 'daty nabycia (976$d): kod=RRRR-MM-DD, rozdzielone |',
   PRIMARY KEY (bn_id),
   UNIQUE KEY pk_stan_biblionumber (biblionumber),
   CONSTRAINT pk_stan_biblio_fk FOREIGN KEY (biblionumber)
