@@ -5,7 +5,7 @@
 # Koha. Szczegóły w README, sekcja "Konfiguracja Koha".
 #
 # Sekcja "zmiany" zastępuje podane klucze w polach, które już są w domyślnym
-# mappings.yaml (pole musi tam być).
+# mappings.yaml (pole musi tam być), a sekcja "usun" usuwa wymienione pola.
 #
 # Typ "date" Koha indeksuje jak tekst. Zakresy dat działają na podpolu .raw,
 # np. pk-dodano.raw:[2026-12-01 TO 2026-12-31], bo RRRR-MM-DD sortuje się
@@ -13,12 +13,12 @@
 ---
 biblios:
   pk-instytucja:
-    label: Instytucja PK
+    label: PK-Instytucja
     type: ''
-    facet_order: 11
+    facet_order: 1
     authorised_value_category: PK_INST
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
     - facet: 1
@@ -29,13 +29,14 @@ biblios:
   # Instytucja bez "48" i data nabycia w jednym słowie: OMNIS_WSE_2026_12_21.
   # Szukanie po początku: pk-nabycie:OMNIS_WSE_2026_12*
   pk-nabycie:
-    label: Nabycie (instytucja i data)
+    label: PK-nabycie
     type: ''
+    facet_order: 2
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
-    - facet: ''
+    - facet: 1
       marc_field: 976d
       marc_type: marc21
       sort: 0
@@ -43,9 +44,9 @@ biblios:
   pk-stan:
     label: Stan w PK
     type: ''
-    facet_order: 12
+    facet_order: 8
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
     - facet: 1
@@ -56,9 +57,9 @@ biblios:
   pk-data-stanu:
     label: Data zmiany stanu w PK
     type: date
-    facet_order: 13
+    facet_order: 9
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
     - facet: 1
@@ -70,7 +71,7 @@ biblios:
     label: Scalono z rekordem
     type: ''
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
     - facet: ''
@@ -81,9 +82,9 @@ biblios:
   pk-dodano:
     label: Data dodania do Koha
     type: date
-    facet_order: 14
+    facet_order: 3
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
     - facet: 1
@@ -94,9 +95,9 @@ biblios:
   pk-utworzono:
     label: Data utworzenia w BN
     type: date
-    facet_order: 15
+    facet_order: 5
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
     - facet: 1
@@ -107,9 +108,9 @@ biblios:
   pk-rok-utworzenia:
     label: Rok utworzenia w BN
     type: ''
-    facet_order: 16
+    facet_order: 4
     staff_client: 1
-    opac: 0
+    opac: 1
     mandatory: ~
     mappings:
     - facet: 1
@@ -128,3 +129,47 @@ zmiany:
         marc_type: marc21
         sort: 1
         suggestible: ''
+      facet_order: 6
+      label: Twórca
+    # Kolejność faset: najpierw pola PK (1-5, 8-9) i code-institution (6),
+    # potem rok wydania (7), dalej pozostałe fasety Koha.
+    date-of-publication:
+      facet_order: 7
+      label: Rok
+      # bez mapowania UNIMARC 100a_/9-12
+      mappings:
+      - facet: '1'
+        marc_field: 008_/7-10
+        marc_type: marc21
+        sort: 1
+        suggestible: ''
+    author:
+      facet_order: 21
+    author-name-corporate:
+      facet_order: 22
+    ff658:
+      facet_order: 24
+      label: ff658
+    ff990:
+      facet_order: 25
+      label: ff990
+    holdingbranch:
+      facet_order: 26
+    homebranch:
+      facet_order: 27
+    itype:
+      facet_order: 28
+    subject:
+      facet_order: 30
+    subject-genere:
+      facet_order: 31
+    title-series:
+      facet_order: 32
+    pl:
+      facet_order: 88
+    ln:
+      facet_order: 89
+# Pola z domyślnego mappings.yaml, które są usuwane (658a jest już w ff658).
+usun:
+  biblios:
+  - curriculum

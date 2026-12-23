@@ -7,7 +7,7 @@
 #
 # Bez argumentu bierze plik z instalacji Koha z pakietu Debiana. Przerywa,
 # gdy któreś nowe pole z mapowania-pk.yaml już jest w pliku domyślnym albo
-# gdy sekcja "zmiany" dotyczy pola, którego tam nie ma.
+# gdy sekcja "zmiany" albo "usun" dotyczy pola, którego tam nie ma.
 
 use v5.36;
 
@@ -22,6 +22,7 @@ my $mapowania = LoadFile($domyslny);
 my $dodatki   = LoadFile($pk);
 
 my $zmiany = delete $dodatki->{zmiany} // {};
+my $usun   = delete $dodatki->{usun}   // {};
 
 for my $indeks ( sort keys %$dodatki ) {
     die "Brak indeksu $indeks w $domyslny\n" unless $mapowania->{$indeks};
@@ -38,6 +39,14 @@ for my $indeks ( sort keys %$zmiany ) {
           unless exists $mapowania->{$indeks}{$pole};
         my $z = $zmiany->{$indeks}{$pole};
         $mapowania->{$indeks}{$pole}{$_} = $z->{$_} for keys %$z;
+    }
+}
+
+for my $indeks ( sort keys %$usun ) {
+    for my $pole ( @{ $usun->{$indeks} } ) {
+        die "Usunięcie pola $indeks/$pole, którego nie ma w $domyslny\n"
+          unless exists $mapowania->{$indeks}{$pole};
+        delete $mapowania->{$indeks}{$pole};
     }
 }
 

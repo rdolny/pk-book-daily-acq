@@ -119,7 +119,7 @@ Rekordy nie są usuwane z Koha. Zostają, żeby w interfejsie bibliotekarza był
 - 979: rok `rr` z 008/00-05 od `00` do dwóch ostatnich cyfr bieżącego roku daje `20rr` (data nie może być późniejsza niż dzień przebiegu), a od `80` do `99` daje `19rr`. Pozostałe lata (dziś `27`–`79`), daty nieistniejące (np. 31 lutego) i wartości z niecyframi są błędne: pole nie jest dodawane. W zrzucie z 16.12.2026 dotyczy to ok. 3,5 tys. rekordów (0,08%).
 - Stan „usunięty w BN” albo „poza plikiem książek” ustala zapytanie do API BN.
 - Etykiety 975–979 nie występują w danych PK (w zrzucie z 16.12.2026 z 9XX są tylko 902, 920, 924 i 950) ani w domyślnym frameworku Koha (942, 952, 999).
-- Wszystkie pięć pól trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `975$a` w fasecie `code-institution` (zamiast domyślnego `040ac`), `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty z fasetą (zakresy, sortowanie), `979$a` jako data z fasetą na pełnej dacie i na roku (zob. [Konfiguracja Koha](#konfiguracja-koha)), `977$s` wyszukiwane. Pola nie są widoczne w OPAC.
+- Wszystkie pięć pól trzeba dodać do frameworku MARC i do mapowań Elasticsearch (`mappings.yaml`) przed pierwszym załadowaniem: `975$a` w fasecie `code-institution` (zamiast domyślnego `040ac`), `976$a` wyszukiwane i fasetowane, `977$a` wyszukiwane i fasetowane, `977$d` i `978$a` jako daty z fasetą (zakresy, sortowanie), `979$a` jako data z fasetą na pełnej dacie i na roku (zob. [Konfiguracja Koha](#konfiguracja-koha)), `977$s` wyszukiwane. Podpola są ukryte w widoku rekordu w OPAC, ale wyszukiwanie i fasety działają także tam.
 
 ### Daty nabycia (976$d)
 
@@ -202,7 +202,7 @@ Pliki w katalogu `koha/`:
 |---|---|
 | `framework.sql` | pola 975–979 w domyślnym frameworku MARC; `976$a` powiązane z `PK_INST`; podpola niewidoczne w OPAC, widoczne w interfejsie bibliotekarza i w edytorze (zakładka 9) |
 | `pk-inst.pl` | wypisuje SQL zakładający kategorię `PK_INST` i jej wartości z `instytucje.tsv`; istniejących wartości nie zmienia |
-| `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979 i zmiana `code-institution` na 975a, w formacie `mappings.yaml` (sekcja `zmiany` zastępuje klucze w polach z pliku domyślnego) |
+| `mapowania-pk.yaml` | pola wyszukiwania Elasticsearch dla 976–979 oraz zmiany pól Koha (`code-institution` na 975a, kolejność faset, etykiety), w formacie `mappings.yaml` (sekcja `zmiany` zastępuje klucze w polach z pliku domyślnego, sekcja `usun` usuwa pola) |
 | `scal-mapowania.pl` | dokleja `mapowania-pk.yaml` do domyślnego `mappings.yaml` z instalacji Koha |
 | `reset-mapowan.pl` | wczytuje mapowania z pliku wskazanego w `koha-conf.xml` do bazy Koha (uruchamiany przez `koha-shell`) |
 | `odswiez-mapowania.pl` | dodaje do istniejącego indeksu pola, które doszły w mapowaniach, bez przebudowy (po `reset-mapowan.pl`) |
@@ -213,25 +213,28 @@ Pliki w katalogu `koha/`:
 | `sprawdz-fasety.pl` | po załadowaniu: liczba dokumentów w indeksie wobec `biblio` (z listą brakujących), najczęstsze wartości faset, pola 975–979 przykładowych rekordów |
 | `wyczysc-rekordy.sql` | usuwa wszystkie rekordy i `pk_stan` (tylko instancja testowa) |
 
-Pola wyszukiwania (poza `code-institution` tylko w interfejsie bibliotekarza):
+Pola wyszukiwania (wszystkie także w OPAC), w kolejności faset:
 
-| Nazwa | Pole | Wyszukiwanie | Faseta | Sortowanie |
-|---|---|---|---|---|
-| `code-institution` (pole Koha, zmienione) | `975$a` | tak, też w OPAC | „code-institution” | tak |
-| `pk-instytucja` | `976$a` | tak | „Instytucja PK”, opisy z `PK_INST` | nie |
-| `pk-nabycie` | `976$d` | tak, z `*` na końcu | nie | nie |
-| `pk-stan` | `977$a` | tak | „Stan w PK” | nie |
-| `pk-data-stanu` | `977$d` | tak | „Data zmiany stanu w PK” | tak |
-| `pk-scalono` | `977$s` | tak | nie | nie |
-| `pk-dodano` | `978$a` | tak | „Data dodania do Koha” | tak |
-| `pk-utworzono` | `979$a` | tak | „Data utworzenia w BN” | tak |
-| `pk-rok-utworzenia` | `979$a`, znaki 0–3 | tak | „Rok utworzenia w BN” | nie |
+| Kolejność fasety | Nazwa | Pole | Wyszukiwanie | Faseta | Sortowanie |
+|---|---|---|---|---|---|
+| 1 | `pk-instytucja` | `976$a` | tak | „PK-Instytucja”, opisy z `PK_INST` | nie |
+| 2 | `pk-nabycie` | `976$d` | tak, z `*` na końcu | „PK-nabycie” | nie |
+| 3 | `pk-dodano` | `978$a` | tak | „Data dodania do Koha” | tak |
+| 4 | `pk-rok-utworzenia` | `979$a`, znaki 0–3 | tak | „Rok utworzenia w BN” | nie |
+| 5 | `pk-utworzono` | `979$a` | tak | „Data utworzenia w BN” | tak |
+| 6 | `code-institution` (pole Koha, zmienione) | `975$a` | tak | „Twórca” | tak |
+| 7 | `date-of-publication` (pole Koha, zmienione) | `008/07-10` | tak | „Rok” | tak |
+| 8 | `pk-stan` | `977$a` | tak | „Stan w PK” | nie |
+| 9 | `pk-data-stanu` | `977$d` | tak | „Data zmiany stanu w PK” | tak |
+| – | `pk-scalono` | `977$s` | tak | nie | nie |
 
-Fasety są w tej kolejności, pod wbudowanymi fasetami Koha. `979$a` ma dwie fasety: na pełnej dacie i na samym roku. Faseta daty pokazuje tylko najliczniejsze wartości (`FacetMaxCount`), więc przy dacie utworzenia w BN, gdzie dni są tysiące, lepiej sprawdza się faseta roku. Faseta `978$a` obejmuje tylko rekordy dodane po pierwszym załadowaniu, bo rekordy z pierwszego załadowania nie mają tego pola.
+Pozostałe fasety Koha idą dalej (autor, autor korporatywny, `ff658`, `ff990`, biblioteki, typ egzemplarza, temat, gatunek, seria, a na końcu języki). Pole Koha `curriculum` (658a) jest usunięte, bo 658 obejmuje już `ff658`; `date-of-publication` nie ma mapowania UNIMARC. `979$a` ma dwie fasety: na pełnej dacie i na samym roku. Faseta daty pokazuje tylko najliczniejsze wartości (`FacetMaxCount`), więc przy dacie utworzenia w BN, gdzie dni są tysiące, lepiej sprawdza się faseta roku. To samo dotyczy fasety `pk-nabycie`. Faseta `978$a` obejmuje tylko rekordy dodane po pierwszym załadowaniu, bo rekordy z pierwszego załadowania nie mają tego pola.
 
 Typ `date` Koha indeksuje w Elasticsearch jak tekst. Daty RRRR-MM-DD sortują się jednak jak daty, więc zakresy działają na podpolu `.raw`, np. `pk-dodano.raw:[2026-12-01 TO 2026-12-31]`.
 
 Mapowania są w osobnym pliku `mappings.yaml` wskazanym w `koha-conf.xml`, a nie tylko w bazie. Dzięki temu przetrwają „Reset mappings” w Koha. Przy aktualizacji Koha plik trzeba wygenerować od nowa, bo domyślne mapowania mogą się zmienić.
+
+Pliku w `/etc/koha` nie należy poprawiać ręcznie, bo następne `scal-mapowania.pl` nadpisze zmiany. Każdą zmianę (kolejność faset, etykiety, widoczność w OPAC) wprowadza się w `koha/mapowania-pk.yaml`. Pola `pk-*` poprawia się wprost, w polach Koha podaje się zmienione klucze w sekcji `zmiany`, a pola Koha do usunięcia wymienia się w sekcji `usun`. Potem wykonuje się kroki 4–6.
 
 Kolejność (polecenia z sudo uruchamia administrator):
 
